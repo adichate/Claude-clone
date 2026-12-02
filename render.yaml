@@ -10,18 +10,13 @@ services:
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: LUMA_DATABASE_PATH
-        value: /var/data/chat_history.db
+        value: /tmp/luma/chat_history.db
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.8-flash
       - key: GEMINI_FAST_MODEL
         value: gemini-3.1-flash-lite
-    disk:
-      name: luma-data
-      mountPath: /var/data
-      sizeGB: 1
-
   - type: web
     name: luma
     runtime: static
