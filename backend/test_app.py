@@ -204,25 +204,33 @@ class LumaApiTests(unittest.TestCase):
                 self.text = text
 
         class FakeModels:
+            model_name = None
+
             def generate_content_stream(self, **_kwargs):
+                self.model_name = _kwargs["model"]
                 yield Chunk("A streamed ")
                 yield Chunk("answer.")
 
+        fake_models = FakeModels()
+
         class FakeClient:
-            models = FakeModels()
+            models = fake_models
 
         with patch.object(luma_app, "client", FakeClient()):
             response = self.client.post("/chat/stream", json={"message": "Question"})
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(fake_models.model_name, luma_app.FAST_MODEL_NAME)
         self.assertIn("event: delta", response.text)
         self.assertIn('"text": "A streamed "', response.text)
         self.assertIn('"text": "answer."', response.text)
         self.assertIn("event: done", response.text)
-        conversation_id = json.loads(
+        meta = json.loads(
             next(line[6:] for line in response.text.splitlines() if line.startswith("data: "))
-        )["conversation_id"]
+        )
+        conversation_id = meta["conversation_id"]
         history = self.client.get(f"/conversations/{conversation_id}").json()["messages"]
+        self.assertEqual(meta["user_message_id"], history[0]["id"])
         self.assertEqual([item["role"] for item in history], ["user", "assistant"])
         self.assertEqual(history[-1]["content"], "A streamed answer.")
 

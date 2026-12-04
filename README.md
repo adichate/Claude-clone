@@ -15,7 +15,7 @@ The project already has a virtual environment at `backend\.venv`. Install its de
 .\backend\.venv\Scripts\python.exe -m uvicorn app:app --app-dir .\backend --reload
 ```
 
-Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/app/apikey), then copy `backend\.env.example` to `backend\.env` and replace the placeholder with your actual key locally. Chat uses `gemini-3.8-flash` by default; resume reviews and document edits use the faster `gemini-3.1-flash-lite` by default. Set `GEMINI_MODEL` or `GEMINI_FAST_MODEL` to a model available to your account if needed. Keep this file private; do not put the key in frontend files or share it in chat. The backend reads these settings when it starts.
+Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/app/apikey), then copy `backend\.env.example` to `backend\.env` and replace the placeholder with your actual key locally. Streaming chat, resume reviews, and document edits use the faster `gemini-3.1-flash-lite` model by default. Set `GEMINI_FAST_MODEL` to a model available to your account if needed; other non-streaming generation uses `GEMINI_MODEL` (`gemini-3.8-flash` by default). Keep this file private; do not put the key in frontend files or share it in chat. The backend reads these settings when it starts.
 
 The API health check is available at `http://127.0.0.1:8000/health`.
 If chat returns an AI-service error, check privately that the key in `backend\.env` is valid and enabled for the configured model, then restart the backend. If the key was shared or exposed, revoke it and create a replacement before using the app. Never paste the key into chat or frontend code.

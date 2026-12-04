@@ -363,6 +363,18 @@ function App() {
           streamState.receivedMeta = true;
           streamConversationId = data.conversation_id;
           setActiveId(data.conversation_id);
+          if (data.user_message_id !== null && data.user_message_id !== undefined) {
+            setMessages((items) => {
+              const latestUserIndex = items.reduce(
+                (latestIndex, item, index) => item.role === "user" ? index : latestIndex,
+                -1,
+              );
+              if (latestUserIndex === -1) return items;
+              return items.map((item, index) => (
+                index === latestUserIndex ? { ...item, id: data.user_message_id } : item
+              ));
+            });
+          }
         } else if (eventName === "delta") {
           setMessages((items) => items.map((item, index) => (
             index === items.length - 1 && item.role === "assistant"

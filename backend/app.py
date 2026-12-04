@@ -898,7 +898,7 @@ def stream_chat(request: ChatRequest):
         reply_parts = []
         try:
             response_stream = require_client().models.generate_content_stream(
-                model=MODEL_NAME,
+                model=FAST_MODEL_NAME,
                 contents=contents,
             )
             for chunk in response_stream:
