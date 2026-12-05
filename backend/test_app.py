@@ -192,6 +192,15 @@ class LumaApiTests(unittest.TestCase):
             response.headers["access-control-allow-origin"],
             "http://127.0.0.1:4173",
         )
+        response = self.client.get(
+            "/auth/me",
+            headers={"Origin": "http://127.0.0.1:5175"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers["access-control-allow-origin"],
+            "http://127.0.0.1:5175",
+        )
 
     def test_authenticated_user_journey_persists_private_chat_and_downloads_outputs(self):
         journey_client = TestClient(luma_app.app)
