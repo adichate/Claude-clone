@@ -2,15 +2,25 @@ services:
   - type: web
     name: luma-api
     runtime: python
-    plan: free
+    plan: starter
     buildCommand: pip install -r backend/requirements.txt
     startCommand: uvicorn app:app --app-dir backend --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
+    disk:
+      name: luma-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: LUMA_DATABASE_PATH
-        value: /tmp/luma/chat_history.db
+        value: /var/data/chat_history.db
+      - key: LUMA_COOKIE_SECURE
+        value: "true"
+      - key: LUMA_SANDBOX_ENABLED
+        value: "false"
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://luma.onrender.com
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

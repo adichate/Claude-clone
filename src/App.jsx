@@ -1,25 +1,45 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import "./App.css";
 
+const HighlightedCodeBlock = lazy(() => import("./HighlightedCodeBlock.jsx"));
 const configuredApiUrl = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 const API_URL = /^https?:\/\//i.test(configuredApiUrl)
   ? configuredApiUrl.replace(/\/$/, "")
   : `https://${configuredApiUrl.replace(/\/$/, "")}`;
+
+async function apiFetch(url, options = {}) {
+  const response = await fetch(url, { ...options, credentials: "include" });
+  const path = new URL(url, window.location.href).pathname;
+  if (response.status === 401 && !/^\/auth\/(?:login|register|guest|me)$/.test(path)) {
+    window.dispatchEvent(new Event("luma:unauthorized"));
+  }
+  return response;
+}
+
 const SUGGESTIONS = [
   { icon: "sparkle", title: "Explain a complex topic", prompt: "Explain a complex topic in a clear, approachable way." },
   { icon: "edit", title: "Write or improve content", prompt: "Help me write or improve a piece of content." },
+  { icon: "file", title: "Generate a project report", prompt: "Create a professional project report. Ask only for essential missing details, and use clear sections and practical recommendations." },
+  { icon: "edit", title: "Write a professional email", prompt: "Help me write a polished professional email. Ask for the recipient and purpose only if they are missing." },
   { icon: "edit", title: "Create a resume", prompt: "Create a resume from these details:\nName:\nTarget role:\nEducation:\nSkills I have:\nWork experience or projects I have completed:" },
   { icon: "file", title: "Analyze a document", prompt: "I would like to analyze a document." },
   { icon: "code", title: "Generate Python code", prompt: "Help me write a Python function for " },
   { icon: "book", title: "Summarize a PDF", prompt: "Help me summarize a PDF document." },
 ];
 const RESUME_TEMPLATES = [
-  { id: "ats", title: "ATS-Friendly", detail: "Simple, predictable single-column structure." },
   { id: "modern", title: "Modern Professional", detail: "Clean headings with a subtle accent color." },
+  { id: "ats", title: "ATS-Friendly", detail: "Simple, predictable single-column structure." },
+  { id: "fresher", title: "Fresher Resume", detail: "Highlights education, skills, and completed projects." },
+  { id: "experienced", title: "Experienced Resume", detail: "Prioritizes a clear professional experience history." },
+  { id: "technical", title: "Technical Resume", detail: "Emphasizes technical skills and project experience." },
+  { id: "data-analyst", title: "Data Analyst Resume", detail: "A focused style for analytics and reporting roles." },
+  { id: "ai-ml", title: "AI/ML Resume", detail: "A focused style for machine learning roles." },
+  { id: "business-analyst", title: "Business Analyst Resume", detail: "A polished style for business and operations roles." },
   { id: "classic", title: "Classic Professional", detail: "Traditional serif typography and warm headings." },
   { id: "minimal", title: "Minimal One-Page", detail: "Compact professional layout." },
+  { id: "professional", title: "Clean Professional", detail: "Centered header with compact, clear sections." },
 ];
 const CHAT_TEMPLATES = [
   { id: "general", title: "General", prompt: "" },
@@ -29,7 +49,12 @@ const CHAT_TEMPLATES = [
   { id: "summarize", title: "Summarize", prompt: "Summarize the following in clear sections, highlighting the key points:\n\n" },
   { id: "code", title: "Code", prompt: "Help me implement this, including a concise explanation and relevant code:\n\n" },
 ];
-const RESUME_CREATE_INTENT = /\b(?:create|make|build|write|generate|draft)\b[\s\S]{0,100}\b(?:resume|résumé|cv)\b|\b(?:resume|résumé|cv)\b[\s\S]{0,100}\b(?:create|make|build|write|generate|draft)\b/i;
+const RESUME_CREATE_INTENT = /\b(?:create|make|build|write|generate|draft)\b[\s\S]{0,100}\b(?:resume|résumé|cv)\b|\b(?:resume|résumé|cv)\b[\s\S]{0,100}\b(?:create|make|build|write|generate|draft)\b|\b(?:need|want)\s+(?:a|an|my|new)\s+(?:professional\s+)?(?:resume|résumé|cv)\b|\b(?:export|download)\b[\s\S]{0,100}\b(?:resume|résumé|cv)\b|\b(?:resume|résumé|cv)\b[\s\S]{0,100}\b(?:export|download|pdf)\b/i;
+const isProjectGenerationRequest = (text) => (
+  /\b(?:create|build|generate|scaffold|make)\b/i.test(text)
+  && /\b(?:project|application|app|website)\b/i.test(text)
+  && /\b(?:python|react|javascript|java|machine learning|ai\/ml|data analytics|full[- ]stack|software|coding)\b/i.test(text)
+);
 const PROGRESS_STAGES = ["Preparing document", "Working with Gemini", "Formatting your result"];
 
 function getResumeChecklist(text) {
@@ -77,13 +102,18 @@ function MarkdownMessage({ content, onCopy }) {
         remarkPlugins={[remarkGfm]}
         components={{
           pre: ({ children }) => {
-            const text = String(children?.props?.children ?? "").replace(/\n$/, "");
+            const codeNode = Array.isArray(children) ? children[0] : children;
+            const text = String(codeNode?.props?.children ?? "").replace(/\n$/, "");
+            const language = /language-([\w-]+)/.exec(codeNode?.props?.className || "")?.[1];
             return (
               <div className="code-block">
                 <button className="code-copy" type="button" aria-label="Copy code" onClick={() => onCopy(text)}>
                   <Icon name="copy" size={14} /> Copy code
                 </button>
-                <pre>{children}</pre>
+                <span className="code-language">{language || "Code"}</span>
+                <Suspense fallback={<pre><code>{text}</code></pre>}>
+                  <HighlightedCodeBlock text={text} language={language} />
+                </Suspense>
               </div>
             );
           },
@@ -98,7 +128,14 @@ function MarkdownMessage({ content, onCopy }) {
 function ResumePreview({ resume }) {
   if (!resume) return null;
   const personal = resume.personal_information || {};
-  const contact = [personal.phone, personal.email, personal.linkedin, personal.github, personal.portfolio].filter(Boolean).join("  |  ");
+  const contact = [
+    personal.location,
+    personal.phone,
+    personal.email,
+    personal.linkedin && `LinkedIn: ${personal.linkedin}`,
+    personal.github && `GitHub: ${personal.github}`,
+    personal.portfolio && `Portfolio: ${personal.portfolio}`,
+  ].filter(Boolean).join("  |  ");
   return (
     <article className="professional-resume-preview">
       <header className="resume-preview-header">
@@ -106,6 +143,7 @@ function ResumePreview({ resume }) {
         {personal.job_title && <p className="resume-preview-role">{personal.job_title}</p>}
         {contact && <p className="resume-preview-contact">{contact}</p>}
       </header>
+      {resume.career_objective && <section><h3>Career Objective</h3><p>{resume.career_objective}</p></section>}
       {resume.professional_summary && <section><h3>Professional Summary</h3><p>{resume.professional_summary}</p></section>}
       {Object.keys(resume.technical_skills || {}).length > 0 && <section><h3>Technical Skills</h3>{Object.entries(resume.technical_skills).map(([category, values]) => (
         <p key={category}><strong>{category}:</strong> {(values || []).join(", ") || "Not provided"}</p>
@@ -137,8 +175,356 @@ function ResumePreview({ resume }) {
   );
 }
 
-function App() {
+function updateAtPath(source, path, value) {
+  const [key, ...remaining] = path;
+  if (Array.isArray(source)) {
+    const updated = [...source];
+    updated[key] = remaining.length ? updateAtPath(source[key], remaining, value) : value;
+    return updated;
+  }
+  return {
+    ...source,
+    [key]: remaining.length ? updateAtPath(source?.[key], remaining, value) : value,
+  };
+}
+
+function ResumeEditor({ resume, onChange }) {
+  const update = (path, value) => onChange(updateAtPath(resume, path, value));
+  const addEntry = (key, entry) => onChange({ ...resume, [key]: [...(resume[key] || []), entry] });
+  const removeEntry = (key, index) => onChange({ ...resume, [key]: resume[key].filter((_, itemIndex) => itemIndex !== index) });
+  const lines = (value) => (value || []).join("\n");
+  const parseLines = (value) => value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+  const field = (label, path, value, multiline = false, parse = (input) => input) => (
+    <label key={path.join(".")}>
+      {label}
+      {multiline ? (
+        <textarea value={value || ""} onChange={(event) => update(path, parse(event.target.value))} rows={3} />
+      ) : (
+        <input value={value || ""} onChange={(event) => update(path, parse(event.target.value))} />
+      )}
+    </label>
+  );
+  const personal = resume.personal_information || {};
+  return (
+    <div className="resume-editor">
+      <section>
+        <h3>Contact and summary</h3>
+        <div className="resume-editor-grid">
+          {["full_name", "job_title", "location", "email", "phone", "linkedin", "github", "portfolio"].map((key) => (
+            field(key.replaceAll("_", " "), ["personal_information", key], personal[key])
+          ))}
+          {field("Career objective", ["career_objective"], resume.career_objective, true)}
+          {field("Professional summary", ["professional_summary"], resume.professional_summary, true)}
+        </div>
+      </section>
+      <section>
+        <h3>Skills you have</h3>
+        {Object.entries(resume.technical_skills || {}).length > 0 ? (
+          <div className="resume-editor-grid">
+            {Object.entries(resume.technical_skills).map(([category, values]) => (
+              field(category, ["technical_skills", category], (values || []).join(", "), true, (input) => input.split(",").map((item) => item.trim()).filter(Boolean))
+            ))}
+          </div>
+        ) : (
+          <div className="resume-editor-grid">
+            {field("Skills", ["technical_skills", "Skills"], "", true, (input) => input.split(",").map((item) => item.trim()).filter(Boolean))}
+          </div>
+        )}
+      </section>
+      <section>
+        <div className="resume-editor-heading"><h3>Experience</h3><button type="button" onClick={() => addEntry("professional_experience", { job_title: "", company: "", duration: "", responsibilities: [], achievements: [] })}>Add experience</button></div>
+        {(resume.professional_experience || []).length === 0 && <p className="resume-editor-empty">No experience details provided.</p>}
+        {(resume.professional_experience || []).map((item, index) => (
+            <div className="resume-editor-entry" key={`experience-${index}`}>
+              <div className="resume-editor-entry-heading"><span>Experience {index + 1}</span><button type="button" onClick={() => removeEntry("professional_experience", index)}>Remove</button></div>
+              <div className="resume-editor-grid">
+                {["job_title", "company", "duration"].map((key) => field(key.replaceAll("_", " "), ["professional_experience", index, key], item[key]))}
+                {field("Responsibilities", ["professional_experience", index, "responsibilities"], lines(item.responsibilities), true, parseLines)}
+                {field("Achievements", ["professional_experience", index, "achievements"], lines(item.achievements), true, parseLines)}
+              </div>
+            </div>
+        ))}
+      </section>
+      <section>
+        <div className="resume-editor-heading"><h3>Completed projects</h3><button type="button" onClick={() => addEntry("projects", { name: "", technologies: [], description: "", contributions: [], results: [] })}>Add completed project</button></div>
+        {(resume.projects || []).length === 0 && <p className="resume-editor-empty">No completed projects provided.</p>}
+        {(resume.projects || []).map((item, index) => (
+            <div className="resume-editor-entry" key={`project-${index}`}>
+              <div className="resume-editor-entry-heading"><span>Project {index + 1}</span><button type="button" onClick={() => removeEntry("projects", index)}>Remove</button></div>
+              <div className="resume-editor-grid">
+                {field("Project name", ["projects", index, "name"], item.name)}
+                {field("Technologies", ["projects", index, "technologies"], (item.technologies || []).join(", "), false, (input) => input.split(",").map((part) => part.trim()).filter(Boolean))}
+                {field("Description", ["projects", index, "description"], item.description, true)}
+                {field("Contributions", ["projects", index, "contributions"], lines(item.contributions), true, parseLines)}
+                {field("Results", ["projects", index, "results"], lines(item.results), true, parseLines)}
+              </div>
+            </div>
+        ))}
+      </section>
+      <section>
+        <div className="resume-editor-heading"><h3>Education</h3><button type="button" onClick={() => addEntry("education", { degree: "", institution: "", graduation_year: "", cgpa_or_percentage: "" })}>Add education</button></div>
+        {(resume.education || []).map((item, index) => (
+            <div className="resume-editor-entry" key={`education-${index}`}>
+              <div className="resume-editor-entry-heading"><span>Education {index + 1}</span><button type="button" onClick={() => removeEntry("education", index)}>Remove</button></div>
+              <div className="resume-editor-grid">
+                {["degree", "institution", "graduation_year", "cgpa_or_percentage"].map((key) => field(key.replaceAll("_", " "), ["education", index, key], item[key]))}
+              </div>
+            </div>
+        ))}
+      </section>
+      <section>
+        <div className="resume-editor-heading"><h3>Earned certifications</h3><button type="button" onClick={() => addEntry("certifications", { name: "", organization: "", completion_date: "" })}>Add earned certification</button></div>
+        {(resume.certifications || []).map((item, index) => (
+            <div className="resume-editor-entry" key={`certification-${index}`}>
+              <div className="resume-editor-entry-heading"><span>Certification {index + 1}</span><button type="button" onClick={() => removeEntry("certifications", index)}>Remove</button></div>
+              <div className="resume-editor-grid">
+                {["name", "organization", "completion_date"].map((key) => field(key.replaceAll("_", " "), ["certifications", index, key], item[key]))}
+              </div>
+            </div>
+        ))}
+      </section>
+      <section>
+        <h3>Additional details</h3>
+        <div className="resume-editor-grid">
+          {field("Achievements", ["achievements"], lines(resume.achievements), true, parseLines)}
+          {field("Languages", ["languages"], lines(resume.languages), true, parseLines)}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function ResumeRecommendations({ recommendations }) {
+  const groups = [
+    { title: "Skills to consider · confirm before adding", values: recommendations.suggested_skills },
+    { title: "Project ideas · not completed projects", values: recommendations.project_ideas },
+    { title: "Certifications to consider · not earned", values: recommendations.certification_ideas },
+  ].filter((group) => group.values?.length);
+  const resources = recommendations.certification_resources || [];
+  if (!groups.length && !resources.length) return null;
+  return (
+    <div className="resume-recommendations">
+      <p>These are suggestions only. They are kept separate from your resume facts.</p>
+      <div>
+        {groups.map((group) => (
+          <section key={group.title}>
+            <h3>{group.title}</h3>
+            <ul>{group.values.map((value, index) => <li key={`${group.title}-${index}`}>{value}</li>)}</ul>
+          </section>
+        ))}
+        {resources.length > 0 && (
+          <section>
+            <h3>Official certification information · recommendations only</h3>
+            <ul>{resources.map((item) => <li key={item.id}><a href={item.url} target="_blank" rel="noopener noreferrer">{item.name}</a> <span>— {item.issuer}</span></li>)}</ul>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ResumeBuilderContent({
+  resumePrompt,
+  onPromptChange,
+  resumeBasics,
+  onBasicsChange,
+  onCreatePrompt,
+  onCreateBasics,
+  busy,
+  complete,
+  resume,
+  recommendations,
+  conversationId,
+  onOpenConversation,
+  onUploadResume,
+  template,
+  onTemplateChange,
+  onDownload,
+  editMode,
+  onToggleEdit,
+  onResumeChange,
+}) {
+  return (
+    <>
+      <section className="resume-create-card">
+        <span className="eyebrow">START WITH A PROMPT</span>
+        <h2>Create a resume with AI</h2>
+        <p>Describe your target role and share verified experience. Suggestions stay outside the factual resume.</p>
+        <form className="resume-create-form" onSubmit={onCreatePrompt}>
+          <div className="resume-create-fields">
+            <label className="resume-create-wide">
+              What should your resume include?
+              <textarea value={resumePrompt} onChange={(event) => onPromptChange(event.target.value)} placeholder="Example: Create a resume for a junior data analyst. My name is Jordan Lee. I graduated in 2025 and have used Python and SQL. I built a sales dashboard during my internship. Include separate ideas for skills to learn and projects to build." rows={5} minLength={10} maxLength={20_000} required />
+            </label>
+          </div>
+          <div className="resume-builder-actions">
+            <button className="primary-button" type="submit" disabled={busy}>
+              {busy ? <><span className="spinner light" /> Creating your resume…</> : <><Icon name="sparkle" size={16} /> Generate resume</>}
+            </button>
+            <button className="secondary-button" type="button" onClick={onUploadResume}><Icon name="attach" size={15} /> Review an existing resume</button>
+          </div>
+          <p className="resume-create-note">Only facts you provide are included as credentials. Verify the draft before downloading or sharing.</p>
+        </form>
+        <details className="resume-create-guided">
+          <summary>Prefer a guided form? Enter your details one by one</summary>
+          <form className="resume-create-form" onSubmit={onCreateBasics}>
+            <div className="resume-create-fields">
+              <label>Full name<input value={resumeBasics.full_name} onChange={(event) => onBasicsChange("full_name", event.target.value)} placeholder="e.g. Jordan Lee" maxLength={120} required /></label>
+              <label>Target role<input value={resumeBasics.target_role} onChange={(event) => onBasicsChange("target_role", event.target.value)} placeholder="e.g. Java Developer" maxLength={200} required /></label>
+              <label>Career objective <span>Optional</span><input value={resumeBasics.career_objective} onChange={(event) => onBasicsChange("career_objective", event.target.value)} placeholder="What kind of role are you seeking?" maxLength={2000} /></label>
+              <label>Location <span>Optional</span><input value={resumeBasics.location} onChange={(event) => onBasicsChange("location", event.target.value)} placeholder="City, country" maxLength={120} /></label>
+              <label>Email <span>Optional</span><input type="email" value={resumeBasics.email} onChange={(event) => onBasicsChange("email", event.target.value)} placeholder="you@example.com" maxLength={254} /></label>
+              <label>Phone <span>Optional</span><input value={resumeBasics.phone} onChange={(event) => onBasicsChange("phone", event.target.value)} placeholder="Your phone number" maxLength={80} /></label>
+              <label className="resume-create-wide">Education<textarea value={resumeBasics.education} onChange={(event) => onBasicsChange("education", event.target.value)} placeholder="Degree, institution, graduation year, grade or CGPA" rows={3} maxLength={4000} required /></label>
+              <label className="resume-create-wide">Skills you have <span>Optional</span><textarea value={resumeBasics.skills} onChange={(event) => onBasicsChange("skills", event.target.value)} placeholder="Only skills you actually have" rows={3} maxLength={4000} /></label>
+              <label className="resume-create-wide">Work experience <span>Optional</span><textarea value={resumeBasics.experience} onChange={(event) => onBasicsChange("experience", event.target.value)} placeholder="Role, organization, dates, and what you did." rows={3} maxLength={6000} /></label>
+              <label className="resume-create-wide">Completed projects <span>Optional</span><textarea value={resumeBasics.projects} onChange={(event) => onBasicsChange("projects", event.target.value)} placeholder="Project names, tools, and your contributions." rows={3} maxLength={6000} /></label>
+              <label>Achievements <span>Optional</span><textarea value={resumeBasics.achievements} onChange={(event) => onBasicsChange("achievements", event.target.value)} placeholder="Verified awards or outcomes" rows={3} maxLength={4000} /></label>
+              <label>Certifications earned <span>Optional</span><textarea value={resumeBasics.certifications} onChange={(event) => onBasicsChange("certifications", event.target.value)} placeholder="Certifications you have earned" rows={3} maxLength={4000} /></label>
+              <label className="resume-create-wide">Job description <span>Optional</span><textarea value={resumeBasics.job_description} onChange={(event) => onBasicsChange("job_description", event.target.value)} placeholder="Paste the role description to guide keywords and recommendations. It will not be treated as candidate experience." rows={4} maxLength={30000} /></label>
+            </div>
+            <button className="primary-button" type="submit" disabled={busy}>
+              {busy ? <><span className="spinner light" /> Creating your resume…</> : <><Icon name="sparkle" size={16} /> Create resume</>}
+            </button>
+          </form>
+        </details>
+      </section>
+      {complete && resume && (
+        <section className="resume-created-result" aria-live="polite">
+          <div className="tool-heading">
+            <div><span className="eyebrow">YOUR NEW RESUME</span><h2>Review and refine your draft</h2></div>
+            <button className="secondary-button resume-edit-toggle" type="button" onClick={onToggleEdit}>{editMode ? "Preview resume" : "Edit details"}</button>
+          </div>
+          {editMode ? (
+            <ResumeEditor resume={resume} onChange={onResumeChange} />
+          ) : (
+            <div className="resume-created-preview"><ResumePreview resume={resume} /></div>
+          )}
+          {editMode && <p className="resume-create-note">Changes are held in this workspace and included in downloads. Your saved conversation remains unchanged.</p>}
+          <ResumeRecommendations recommendations={recommendations} />
+          {conversationId && <div className="resume-history-link"><span>Saved to chat history</span><button type="button" onClick={() => onOpenConversation(conversationId)}>Open saved chat</button></div>}
+          {resume.missing_sections?.length > 0 && <p className="document-note">Not included because details weren’t provided: {resume.missing_sections.join(", ")}.</p>}
+          <div className="template-picker">
+            <div className="tool-heading"><div><span className="eyebrow">EXPORT STYLE</span><h3>Choose a template</h3></div></div>
+            <div className="template-options">{RESUME_TEMPLATES.map((item) => <button className={`template-option ${template === item.id ? "selected" : ""}`} aria-pressed={template === item.id} key={item.id} onClick={() => onTemplateChange(item.id)}><span className={`template-swatch ${item.id}`}><i /><i /><i /></span><strong>{item.title}</strong><small>{item.detail}</small></button>)}</div>
+            <div className="structured-export-actions"><button className="primary-button" type="button" onClick={() => onDownload("pdf")}><Icon name="download" size={16} /> Download PDF</button><button className="secondary-button" type="button" onClick={() => onDownload("docx")}><Icon name="download" size={16} /> Download DOCX</button><button className="secondary-button" type="button" onClick={() => onDownload("txt")}><Icon name="download" size={16} /> Download TXT</button></div>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+function ProjectStudioContent({
+  mode,
+  onModeChange,
+  prompt,
+  onPromptChange,
+  projectFile,
+  onProjectFileChange,
+  consent,
+  onConsentChange,
+  onSubmit,
+  busy,
+  result,
+  onDownload,
+  onRunTests,
+  testing,
+}) {
+  const fileContents = result?.file_contents || result?.changed_file_contents || [];
+  return (
+    <section className="project-studio">
+      <div className="document-heading">
+        <span className="eyebrow">AI PROJECT STUDIO</span>
+        <h1>Build a project, not just a code snippet.</h1>
+        <p>Generate complete projects or ask Luma to modify an existing ZIP. Python, React, JavaScript, Java, AI/ML, data analytics, and full-stack briefs are supported.</p>
+      </div>
+      <div className="project-mode-switch" role="group" aria-label="Project task">
+        <button type="button" className={mode === "generate" ? "selected" : ""} aria-pressed={mode === "generate"} onClick={() => onModeChange("generate")}>Generate a project</button>
+        <button type="button" className={mode === "modify" ? "selected" : ""} aria-pressed={mode === "modify"} onClick={() => onModeChange("modify")}>Modify a project ZIP</button>
+      </div>
+      <form className="project-request-card" onSubmit={onSubmit}>
+        {mode === "modify" && (
+          <label className="project-upload-field">
+            Existing project ZIP
+            <input type="file" accept=".zip,application/zip" onChange={(event) => onProjectFileChange(event.target.files?.[0] || null)} />
+            {projectFile && <small>{projectFile.name} · {(projectFile.size / (1024 * 1024)).toFixed(1)} MB</small>}
+          </label>
+        )}
+        <label className="project-prompt-field">
+          {mode === "generate" ? "Describe the complete project you want" : "What should Luma change?"}
+          <textarea
+            value={prompt}
+            onChange={(event) => onPromptChange(event.target.value)}
+            placeholder={mode === "generate"
+              ? "Create a complete Python machine learning project for house price prediction. Include dataset handling, model training and evaluation, requirements.txt, a README, setup and run instructions, and tests."
+              : "Add a login page and protected dashboard using the project's existing conventions. Preserve existing behavior and add tests."}
+            rows={5}
+            minLength={10}
+            maxLength={mode === "generate" ? 8000 : 4000}
+            required
+          />
+        </label>
+        {mode === "modify" && (
+          <div className="project-consent">
+            <label>
+              <input type="checkbox" checked={consent} onChange={(event) => onConsentChange(event.target.checked)} />
+              <span>I understand readable project source files will be sent to the configured Gemini service for this change.</span>
+            </label>
+            <p>Common secret files and recognizable tokens are excluded or redacted, and original files are preserved in the downloadable ZIP. Do not upload secrets, private keys, or data you cannot share.</p>
+          </div>
+        )}
+        <button className="primary-button" type="submit" disabled={busy || (mode === "modify" && (!projectFile || !consent))}>
+          {busy ? <><span className="spinner light" /> {mode === "generate" ? "Generating project…" : "Reviewing and modifying files…"}</> : <><Icon name="sparkle" size={16} /> {mode === "generate" ? "Generate project" : "Modify project"}</>}
+        </button>
+      </form>
+      {result && (
+        <section className="project-result" aria-live="polite">
+          <div className="tool-heading">
+            <div><span className="eyebrow">PROJECT OUTPUT</span><h2>{result.name}</h2></div>
+            <span className={`project-test-badge ${result.test_result?.status || "not_run"}`}>{(result.test_result?.status || "not_run").replace("_", " ")}</span>
+          </div>
+          <p>{result.summary}</p>
+          <div className="project-file-panel">
+            <div className="project-file-heading"><strong>Project files</strong><span>{result.files?.length || 0} files · original archive remains unchanged</span></div>
+            <ul>{(result.files || []).map((path) => <li key={path}><code>{path}</code>{result.changed_files?.includes(path) && <span>modified</span>}</li>)}</ul>
+          </div>
+          {fileContents.length > 0 && (
+            <details className="project-source-preview">
+              <summary>Review generated or modified source ({fileContents.length} files)</summary>
+              {fileContents.map((file) => <details key={file.path}><summary><code>{file.path}</code></summary><pre>{file.content}</pre></details>)}
+            </details>
+          )}
+          <div className="project-instructions">
+            <section><h3>Installation</h3><ol>{(result.setup_instructions || []).map((item, index) => <li key={index}>{item}</li>)}</ol></section>
+            <section><h3>Run</h3><ol>{(result.run_instructions || []).map((item, index) => <li key={index}>{item}</li>)}</ol></section>
+            <section><h3>Test instructions</h3><ol>{(result.test_instructions || []).map((item, index) => <li key={index}>{item}</li>)}</ol></section>
+          </div>
+          <div className="project-result-actions">
+            <button type="button" className="primary-button" onClick={onDownload}><Icon name="download" size={16} /> Download project ZIP</button>
+            <button type="button" className="secondary-button" onClick={onRunTests} disabled={testing}>
+              {testing ? <><span className="spinner" /> Running in isolated container…</> : "Run isolated checks"}
+            </button>
+          </div>
+          {result.test_result && (
+            <section className="project-test-result" aria-live="polite">
+              <h3>Execution report · {result.test_result.status.replace("_", " ")}</h3>
+              <p>{result.test_result.summary}</p>
+              {result.test_result.command && <code className="project-test-command">{result.test_result.command}</code>}
+              {result.test_result.stdout && <pre><strong>Output</strong>{"\n"}{result.test_result.stdout}</pre>}
+              {result.test_result.stderr && <pre className="project-test-error"><strong>Errors</strong>{"\n"}{result.test_result.stderr}</pre>}
+            </section>
+          )}
+          <p className="privacy-note">Generated code is not automatically executed. Isolated checks require a local Docker daemon and preloaded sandbox image; tests never run on the backend host or with network access.</p>
+        </section>
+      )}
+    </section>
+  );
+}
+
+function Workspace({ user }) {
   const [theme, setTheme] = useState(() => localStorage.getItem("luma-theme") || "light");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("luma-sidebar-collapsed") === "true");
   const [conversations, setConversations] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -149,11 +535,13 @@ function App() {
   const [view, setView] = useState("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [document, setDocument] = useState(null);
+  const [chatDocument, setChatDocument] = useState(null);
+  const [chatDocumentBusy, setChatDocumentBusy] = useState(false);
   const [referenceFile, setReferenceFile] = useState(null);
   const [jobDescription, setJobDescription] = useState("");
   const [achievementDetails, setAchievementDetails] = useState({ project: "", action: "", outcome: "" });
   const [achievementBullet, setAchievementBullet] = useState("");
-  const [resumeTemplate, setResumeTemplate] = useState("ats");
+  const [resumeTemplate, setResumeTemplate] = useState("professional");
   const [chatTemplate, setChatTemplate] = useState("general");
   const [instruction, setInstruction] = useState("");
   const [editedText, setEditedText] = useState("");
@@ -170,8 +558,16 @@ function App() {
   const [renamingId, setRenamingId] = useState(null);
   const [renameValue, setRenameValue] = useState("");
   const [copiedIndex, setCopiedIndex] = useState(null);
+  const [exportingMessageIndex, setExportingMessageIndex] = useState(null);
   const [editingMessageId, setEditingMessageId] = useState(null);
   const [resumeStructure, setResumeStructure] = useState(null);
+  const [resumeRecommendations, setResumeRecommendations] = useState({
+    suggested_skills: [],
+    project_ideas: [],
+    certification_ideas: [],
+    certification_resources: [],
+  });
+  const [resumeEditMode, setResumeEditMode] = useState(false);
   const [atsScore, setAtsScore] = useState(null);
   const [structuredBusy, setStructuredBusy] = useState(false);
   const [resumeCreationBusy, setResumeCreationBusy] = useState(false);
@@ -180,6 +576,8 @@ function App() {
   const [resumeBasics, setResumeBasics] = useState({
     full_name: "",
     target_role: "",
+    location: "",
+    career_objective: "",
     email: "",
     phone: "",
     education: "",
@@ -188,8 +586,19 @@ function App() {
     projects: "",
     achievements: "",
     certifications: "",
+    job_description: "",
   });
+  const [resumePrompt, setResumePrompt] = useState("");
+  const [projectMode, setProjectMode] = useState("generate");
+  const [projectPrompt, setProjectPrompt] = useState("");
+  const [projectFile, setProjectFile] = useState(null);
+  const [projectConsent, setProjectConsent] = useState(false);
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectTesting, setProjectTesting] = useState(false);
+  const [projectResult, setProjectResult] = useState(null);
   const fileInput = useRef(null);
+  const resumeFileInput = useRef(null);
+  const chatFileInput = useRef(null);
   const referenceFileInput = useRef(null);
   const resumeChecklist = document ? getResumeChecklist(document.text) : [];
   const busyTask = documentBusy ? "edit" : resumeBusy ? "review" : jobMatchBusy ? "match" : achievementBusy ? "achievement" : resumeCreationBusy ? "create" : null;
@@ -213,8 +622,12 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
+    localStorage.setItem("luma-sidebar-collapsed", String(sidebarCollapsed));
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
     loadConversations();
-  }, []);
+  }, [user.id]);
 
   useEffect(() => {
     if (scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight;
@@ -230,7 +643,7 @@ function App() {
 
   async function loadConversations() {
     try {
-      const response = await fetch(`${API_URL}/conversations`);
+      const response = await apiFetch(`${API_URL}/conversations`);
       if (!response.ok) throw new Error("Chat history is temporarily unavailable.");
       setConversations(await response.json());
     } catch {
@@ -242,6 +655,7 @@ function App() {
     setActiveId(null);
     setMessages([]);
     setMessage("");
+    setChatDocument(null);
     setEditingMessageId(null);
     setChatTemplate("general");
     setNotice("");
@@ -250,13 +664,14 @@ function App() {
     messageInput.current?.focus();
   }
 
-  async function openConversation(id) {
+  async function openConversation(id, preserveDocument = false) {
     try {
-      const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`);
+      const response = await apiFetch(`${API_URL}/conversations/${encodeURIComponent(id)}`);
       if (!response.ok) throw new Error("This conversation could not be opened.");
       const data = await response.json();
       setActiveId(id);
       setMessages(data.messages || []);
+      if (!preserveDocument) setChatDocument(null);
       setEditingMessageId(null);
       setChatTemplate("general");
       setNotice("");
@@ -284,6 +699,22 @@ function App() {
     if (!userText || requestInFlight.current) return;
     const editMessageId = options.editMessageId ?? editingMessageId;
     const createResume = Boolean(options.resumeCreate || RESUME_CREATE_INTENT.test(userText));
+    if (
+      !createResume
+      && !options.retry
+      && !options.regenerate
+      && editMessageId === null
+      && isProjectGenerationRequest(userText)
+    ) {
+      setMessage("");
+      setProjectMode("generate");
+      setProjectPrompt(userText);
+      setProjectResult(null);
+      setView("projects");
+      setSidebarOpen(false);
+      await submitProjectRequest(null, userText);
+      return;
+    }
     const editIndex = editMessageId === null ? -1 : messages.findIndex((item) => item.id === editMessageId);
     if (editMessageId !== null && editIndex < 0) {
       setNotice("This message is no longer available to edit. Reopen the conversation and try again.");
@@ -314,7 +745,7 @@ function App() {
     }
     try {
       if (createResume) {
-        const response = await fetch(`${API_URL}/documents/resume/create-from-chat`, {
+        const response = await apiFetch(`${API_URL}/documents/resume/create-from-chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message: userText, conversation_id: activeId }),
@@ -325,13 +756,24 @@ function App() {
         streamState.receivedMeta = true;
         streamConversationId = data.conversation_id;
         setActiveId(data.conversation_id);
+        setResumeStructure(data.resume);
+        setResumeRecommendations({
+          suggested_skills: data.suggested_skills || [],
+          project_ideas: data.project_ideas || [],
+          certification_ideas: data.certification_ideas || [],
+          certification_resources: data.certification_resources || [],
+        });
+        setResumeCreationConversationId(data.conversation_id);
+        setResumeCreationComplete(true);
+        setResumeEditMode(false);
+        setResumeTemplate("professional");
         setEditingMessageId(null);
         setMessage("");
         loadConversations();
         await openConversation(data.conversation_id);
         return;
       }
-      const response = await fetch(`${API_URL}/chat/stream`, {
+      const response = await apiFetch(`${API_URL}/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -340,6 +782,8 @@ function App() {
           regenerate: Boolean(options.regenerate),
           retry: Boolean(options.retry),
           edit_message_id: editMessageId,
+          document_context: chatDocument?.text,
+          document_name: chatDocument?.name,
         }),
         signal: controller.signal,
       });
@@ -388,7 +832,7 @@ function App() {
           loadConversations();
           setEditingMessageId(null);
           setMessage("");
-          openConversation(data.conversation_id);
+          openConversation(data.conversation_id, true);
         }
       }
       while (true) {
@@ -409,7 +853,7 @@ function App() {
         loadConversations();
         if (editMessageId !== null) {
           setMessages(previousMessages);
-          if (streamConversationId) await openConversation(streamConversationId);
+          if (streamConversationId) await openConversation(streamConversationId, true);
           setMessage(userText);
           setEditingMessageId(editMessageId);
         } else {
@@ -418,7 +862,7 @@ function App() {
             return last?.role === "assistant" && !last.content ? items.slice(0, -1) : items;
           });
         }
-        if (editMessageId === null && streamConversationId) await openConversation(streamConversationId);
+        if (editMessageId === null && streamConversationId) await openConversation(streamConversationId, true);
         return;
       }
       const errorText = error instanceof TypeError
@@ -469,7 +913,7 @@ function App() {
       return;
     }
     try {
-      const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, {
+      const response = await apiFetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: renameValue.trim() }),
@@ -486,7 +930,7 @@ function App() {
   async function deleteConversation(id) {
     if (!window.confirm("Delete this conversation? This cannot be undone.")) return;
     try {
-      const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const response = await apiFetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error("Could not delete this conversation.");
       setConversations((items) => items.filter((item) => item.id !== id));
       if (activeId === id) startNewChat();
@@ -499,7 +943,7 @@ function App() {
     if (activeId) {
       if (!window.confirm("Clear this conversation and remove it from chat history?")) return;
       try {
-        const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(activeId)}`, { method: "DELETE" });
+        const response = await apiFetch(`${API_URL}/conversations/${encodeURIComponent(activeId)}`, { method: "DELETE" });
         if (!response.ok) throw new Error("Could not clear this conversation.");
         setConversations((items) => items.filter((item) => item.id !== activeId));
       } catch (error) {
@@ -517,6 +961,8 @@ function App() {
     localStorage.setItem("luma-resume-onboarding", "dismissed");
     setDocumentBusy(true);
     setResumeCreationComplete(false);
+    setResumeRecommendations({ suggested_skills: [], project_ideas: [], certification_ideas: [], certification_resources: [] });
+    setResumeEditMode(false);
     setDocument(null);
     setReferenceFile(null);
     setJobDescription("");
@@ -533,12 +979,18 @@ function App() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const response = await fetch(`${API_URL}/documents/extract`, { method: "POST", body: form });
+      const response = await apiFetch(`${API_URL}/documents/extract`, { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "This document could not be read.");
       setDocument({ file, name: data.filename, text: data.text, format: data.format, note: data.note || "" });
       setDocumentTab("original");
-      await analyzeResumeStructure(file, data.filename);
+      if (["docx", "pdf", "txt"].includes(data.format)) {
+        await analyzeResumeStructure(file, data.filename);
+      } else {
+        setResumeStructure(null);
+        setAtsScore(null);
+        setStructuredBusy(false);
+      }
     } catch (error) {
       setNotice(error instanceof TypeError ? "Unable to reach the backend. Check that it is running and try again." : error.message);
     } finally {
@@ -546,11 +998,46 @@ function App() {
     }
   }
 
+  async function attachChatFile(file) {
+    if (!file) return;
+    setChatDocumentBusy(true);
+    setNotice("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await apiFetch(`${API_URL}/documents/extract`, { method: "POST", body: form });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "This document could not be read.");
+      setChatDocument({ name: data.filename, text: data.text });
+      setNotice("");
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the backend. Check that it is running and try again." : error.message);
+    } finally {
+      setChatDocumentBusy(false);
+    }
+  }
+
+  function askDocumentInChat(prompt) {
+    if (!document) return;
+    setActiveId(null);
+    setMessages([]);
+    setEditingMessageId(null);
+    setChatTemplate("general");
+    setChatDocument({ name: document.name, text: document.text });
+    setMessage(prompt);
+    setView("chat");
+    setSidebarOpen(false);
+    setNotice("");
+    window.requestAnimationFrame(() => messageInput.current?.focus());
+  }
+
   function clearResumeWorkspace() {
     setDocument(null);
     setResumeStructure(null);
+    setResumeRecommendations({ suggested_skills: [], project_ideas: [], certification_ideas: [], certification_resources: [] });
     setAtsScore(null);
     setResumeCreationComplete(false);
+    setResumeEditMode(false);
     setReferenceFile(null);
     setJobDescription("");
     setAchievementDetails({ project: "", action: "", outcome: "" });
@@ -614,7 +1101,7 @@ function App() {
       form.append("file", file, filename);
       form.append("target_role", targetRole.trim());
       form.append("job_description", jobDescription.trim());
-      const response = await fetch(`${API_URL}/documents/resume/analyze`, { method: "POST", body: form });
+      const response = await apiFetch(`${API_URL}/documents/resume/analyze`, { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "The resume structure could not be analyzed.");
       setResumeStructure(data.resume);
@@ -633,7 +1120,7 @@ function App() {
   async function downloadStructuredResume(resume, format) {
     if (!resume) return;
     try {
-      const response = await fetch(`${API_URL}/documents/resume/export`, {
+      const response = await apiFetch(`${API_URL}/documents/resume/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ resume, template: resumeTemplate, format }),
@@ -648,7 +1135,7 @@ function App() {
       window.document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       setNotice(error instanceof TypeError ? "Unable to reach the backend for export." : error.message);
     }
@@ -659,6 +1146,56 @@ function App() {
     setResumeCreationComplete(false);
     setResumeCreationConversationId(null);
     setResumeStructure(null);
+    setResumeRecommendations({ suggested_skills: [], project_ideas: [], certification_ideas: [], certification_resources: [] });
+  }
+
+  function updateResumePrompt(value) {
+    setResumePrompt(value);
+    setResumeCreationComplete(false);
+    setResumeCreationConversationId(null);
+    setResumeStructure(null);
+    setResumeRecommendations({ suggested_skills: [], project_ideas: [], certification_ideas: [], certification_resources: [] });
+  }
+
+  async function createResumeFromPrompt(event) {
+    event.preventDefault();
+    if (resumeCreationBusy) return;
+    const prompt = resumePrompt.trim();
+    if (prompt.length < 10) {
+      setNotice("Add a few details so Luma can draft your resume.");
+      return;
+    }
+    setResumeCreationBusy(true);
+    setNotice("");
+    setResumeCreationComplete(false);
+    try {
+      const response = await apiFetch(`${API_URL}/documents/resume/create-from-chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: prompt }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Your resume could not be created.");
+      setResumeStructure(data.resume);
+      setResumeRecommendations({
+        suggested_skills: data.suggested_skills || [],
+        project_ideas: data.project_ideas || [],
+        certification_ideas: data.certification_ideas || [],
+        certification_resources: data.certification_resources || [],
+      });
+      setResumeCreationConversationId(data.conversation_id);
+      setAtsScore(null);
+      setResumeTemplate("professional");
+      setResumeEditMode(false);
+      setResumeCreationComplete(true);
+      setShowGettingStarted(false);
+      localStorage.setItem("luma-resume-onboarding", "dismissed");
+      loadConversations();
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the backend. Check that it is running and try again." : error.message);
+    } finally {
+      setResumeCreationBusy(false);
+    }
   }
 
   async function createResumeFromBasics(event) {
@@ -672,7 +1209,7 @@ function App() {
     setNotice("");
     setResumeCreationComplete(false);
     try {
-      const response = await fetch(`${API_URL}/documents/resume/create`, {
+      const response = await apiFetch(`${API_URL}/documents/resume/create`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(resumeBasics),
@@ -680,9 +1217,16 @@ function App() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Your resume could not be created.");
       setResumeStructure(data.resume);
+      setResumeRecommendations({
+        suggested_skills: data.suggested_skills || [],
+        project_ideas: data.project_ideas || [],
+        certification_ideas: data.certification_ideas || [],
+        certification_resources: data.certification_resources || [],
+      });
       setResumeCreationConversationId(data.conversation_id);
       setAtsScore(null);
-      setResumeTemplate("ats");
+      setResumeTemplate("professional");
+      setResumeEditMode(false);
       setResumeCreationComplete(true);
       setShowGettingStarted(false);
       localStorage.setItem("luma-resume-onboarding", "dismissed");
@@ -704,7 +1248,7 @@ function App() {
       const form = new FormData();
       form.append("file", document.file, document.name);
       form.append("target_role", targetRole.trim());
-      const response = await fetch(`${API_URL}/documents/analyze-resume`, { method: "POST", body: form });
+      const response = await apiFetch(`${API_URL}/documents/analyze-resume`, { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "The resume could not be analyzed.");
       setResumeReview(data.analysis);
@@ -727,7 +1271,7 @@ function App() {
       form.append("job_description", jobDescription.trim());
       form.append("template", resumeTemplate);
       if (referenceFile) form.append("reference_file", referenceFile, referenceFile.name);
-      const response = await fetch(`${API_URL}/documents/edit`, { method: "POST", body: form });
+      const response = await apiFetch(`${API_URL}/documents/edit`, { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "The tailored resume could not be created.");
       setInstruction("Create the complete resume tailored to the target job description.");
@@ -753,7 +1297,7 @@ function App() {
       form.append("project", achievementDetails.project.trim());
       form.append("action", achievementDetails.action.trim());
       form.append("outcome", achievementDetails.outcome.trim());
-      const response = await fetch(`${API_URL}/documents/achievement-bullet`, { method: "POST", body: form });
+      const response = await apiFetch(`${API_URL}/documents/achievement-bullet`, { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "The achievement bullet could not be drafted.");
       setAchievementBullet(data.bullet);
@@ -786,7 +1330,7 @@ function App() {
       form.append("instruction", instruction.trim());
       form.append("template", resumeTemplate);
       if (referenceFile) form.append("reference_file", referenceFile, referenceFile.name);
-      const response = await fetch(`${API_URL}/documents/edit`, { method: "POST", body: form });
+      const response = await apiFetch(`${API_URL}/documents/edit`, { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "The document could not be edited.");
       setEditedText(data.edited_text);
@@ -845,11 +1389,135 @@ function App() {
     }
   }
 
+  function downloadMarkdown(text) {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = "luma-document.md";
+    window.document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function exportChatResponse(text, index, format) {
+    if (!text?.trim() || exportingMessageIndex !== null) return;
+    setExportingMessageIndex(index);
+    setNotice("");
+    try {
+      const response = await apiFetch(`${API_URL}/documents/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: conversations.find((item) => item.id === activeId)?.title || "Luma response",
+          text,
+          format,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "The response could not be exported.");
+      const bytes = Uint8Array.from(atob(data.download), (character) => character.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: data.mime_type }));
+      const link = window.document.createElement("a");
+      link.href = url;
+      link.download = data.filename;
+      window.document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the backend for export." : error.message);
+    } finally {
+      setExportingMessageIndex(null);
+    }
+  }
+
+  async function submitProjectRequest(event, promptOverride = null) {
+    event?.preventDefault();
+    const prompt = (promptOverride || projectPrompt).trim();
+    const mode = promptOverride ? "generate" : projectMode;
+    if (
+      projectBusy
+      || !prompt
+      || (mode === "modify" && (!projectFile || !projectConsent))
+    ) return;
+    setProjectBusy(true);
+    setNotice("");
+    setProjectResult(null);
+    try {
+      const request = mode === "generate"
+        ? apiFetch(`${API_URL}/projects/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt }),
+        })
+        : (() => {
+          const form = new FormData();
+          form.append("project_zip", projectFile);
+          form.append("instruction", prompt);
+          form.append("consent", "true");
+          return apiFetch(`${API_URL}/projects/modify`, { method: "POST", body: form });
+        })();
+      const response = await request;
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "The project request could not be completed.");
+      setProjectResult(data);
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the project service. Check the backend connection." : error.message);
+    } finally {
+      setProjectBusy(false);
+    }
+  }
+
+  function selectProjectFile(file) {
+    if (file && file.size > 15 * 1024 * 1024) {
+      setNotice("Project ZIPs must be 15 MB or smaller.");
+      setProjectFile(null);
+      setProjectConsent(false);
+      return;
+    }
+    setProjectFile(file);
+    setProjectConsent(false);
+    setProjectResult(null);
+  }
+
+  function downloadProjectZip() {
+    if (!projectResult?.zip_base64) return;
+    const bytes = Uint8Array.from(atob(projectResult.zip_base64), (character) => character.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = projectResult.filename || "luma-project.zip";
+    window.document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function runProjectChecks() {
+    if (!projectResult?.zip_base64 || projectTesting) return;
+    setProjectTesting(true);
+    setNotice("");
+    try {
+      const bytes = Uint8Array.from(atob(projectResult.zip_base64), (character) => character.charCodeAt(0));
+      const form = new FormData();
+      form.append("project_zip", new Blob([bytes], { type: "application/zip" }), projectResult.filename || "project.zip");
+      const response = await apiFetch(`${API_URL}/projects/test`, { method: "POST", body: form });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "The isolated checks could not be started.");
+      setProjectResult((current) => current ? { ...current, test_result: result } : current);
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the isolated test service." : error.message);
+    } finally {
+      setProjectTesting(false);
+    }
+  }
+
   const filteredConversations = conversations.filter((item) => item.title.toLowerCase().includes(search.toLowerCase()));
   const lastAssistantIndex = messages.reduce((last, item, index) => item.role === "assistant" ? index : last, -1);
 
   return (
-    <div className={`app-shell ${sidebarOpen ? "sidebar-open" : ""}`}>
+    <div className={`app-shell ${sidebarOpen ? "sidebar-open" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       {sidebarOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
       <aside className="sidebar">
         <div className="brand-row">
@@ -858,9 +1526,15 @@ function App() {
           <button className="icon-button mobile-close" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}><Icon name="close" /></button>
         </div>
 
-        <button className="new-chat-button" onClick={startNewChat}><Icon name="plus" size={17} /> New chat</button>
-        <button className={`nav-link ${view === "documents" ? "selected" : ""}`} onClick={() => { setView("documents"); setSidebarOpen(false); }}>
-          <Icon name="file" size={17} /> Document workspace
+        <button className="new-chat-button" title="New chat" aria-label="New chat" onClick={startNewChat}><Icon name="plus" size={17} /><span>New chat</span></button>
+        <button className={`nav-link ${view === "resume" ? "selected" : ""}`} title="Resume builder" onClick={() => { setView("resume"); setSidebarOpen(false); }}>
+          <Icon name="edit" size={17} /><span>Resume builder</span>
+        </button>
+        <button className={`nav-link ${view === "documents" ? "selected" : ""}`} title="Document workspace" onClick={() => { setView("documents"); setSidebarOpen(false); }}>
+          <Icon name="file" size={17} /><span>Document workspace</span>
+        </button>
+        <button className={`nav-link ${view === "projects" ? "selected" : ""}`} title="Project studio" onClick={() => { setView("projects"); setSidebarOpen(false); }}>
+          <Icon name="code" size={17} /><span>Project studio</span>
         </button>
 
         <div className="history-heading"><span>Your conversations</span></div>
@@ -894,37 +1568,78 @@ function App() {
             <Icon name={theme === "light" ? "moon" : "sun"} size={17} />
             <span>{theme === "light" ? "Dark appearance" : "Light appearance"}</span>
           </button>
-          <div className="profile-card"><div className="avatar">L</div><div><strong>Luma Assistant</strong><small>Gemini AI</small></div><span className="profile-status" /></div>
         </div>
       </aside>
 
       <main className="main-panel">
         <header className="topbar">
           <div className="topbar-left">
+            <button className="icon-button desktop-sidebar-toggle" aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}><Icon name="menu" /></button>
             <button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}><Icon name="menu" /></button>
-            <span className="topbar-title">{view === "documents" ? "Document workspace" : conversations.find((item) => item.id === activeId)?.title || "New conversation"}</span>
-            <span className="model-pill"><span /> Gemini AI</span>
+            <span className="topbar-title">{view === "resume" ? "Resume builder" : view === "documents" ? "Document workspace" : view === "projects" ? "Project studio" : conversations.find((item) => item.id === activeId)?.title || "New conversation"}</span>
+            {view === "chat" && <span className="model-pill"><span /> Gemini AI</span>}
           </div>
           <div className="topbar-actions">
             {view === "chat" && messages.length > 0 && <button className="topbar-clear" onClick={clearConversation}><Icon name="trash" size={15} /> Clear conversation</button>}
-            <button className="topbar-upload" disabled={view === "documents" && workspaceTaskBusy} onClick={() => fileInput.current?.click()}><Icon name="attach" size={16} /> Upload a document</button>
+            <button className="topbar-upload" disabled={(view === "documents" && workspaceTaskBusy) || (view === "chat" && chatDocumentBusy)} onClick={() => (view === "chat" ? chatFileInput.current : fileInput.current)?.click()}><Icon name="attach" size={16} /> Upload a document</button>
           </div>
         </header>
-        <input ref={fileInput} className="visually-hidden" type="file" accept=".docx,.pdf,.txt" onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = ""; }} />
+        <input ref={fileInput} className="visually-hidden" type="file" aria-label="Select a document to analyze" accept=".docx,.pdf,.txt,.csv,.xlsx,.xlsm" onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = ""; }} />
+        <input ref={resumeFileInput} className="visually-hidden" type="file" aria-label="Select a resume for review" accept=".docx,.pdf,.txt" onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = ""; }} />
+        <input ref={chatFileInput} className="visually-hidden" type="file" aria-label="Attach a document to chat" accept=".docx,.pdf,.txt,.csv,.xlsx,.xlsm" onChange={(event) => { attachChatFile(event.target.files?.[0]); event.target.value = ""; }} />
 
         {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}><Icon name="close" size={15} /></button></div>}
 
-        {view === "documents" ? (
+        {view === "projects" ? (
+          <ProjectStudioContent
+            mode={projectMode}
+            onModeChange={setProjectMode}
+            prompt={projectPrompt}
+            onPromptChange={setProjectPrompt}
+            projectFile={projectFile}
+            onProjectFileChange={selectProjectFile}
+            consent={projectConsent}
+            onConsentChange={setProjectConsent}
+            onSubmit={submitProjectRequest}
+            busy={projectBusy}
+            result={projectResult}
+            onDownload={downloadProjectZip}
+            onRunTests={runProjectChecks}
+            testing={projectTesting}
+          />
+        ) : view === "documents" || view === "resume" ? (
           <section className="document-workspace">
             <div className="document-heading">
-              <span className="eyebrow">YOUR RESUME WORKSPACE</span>
-              <h1>Create or improve your resume.</h1>
-              <p>Upload an existing resume for feedback, or start with basic details. Your draft will use only the facts you provide.</p>
+              <span className="eyebrow">{view === "resume" ? "AI RESUME BUILDER" : "AI DOCUMENT WORKSPACE"}</span>
+              <h1>{view === "resume" ? "Build a resume that feels like you." : "Review and improve a document."}</h1>
+              <p>{view === "resume" ? "Describe your goals naturally or use the optional guided form. Review every detail before exporting." : "Upload a PDF, DOCX, TXT, CSV, or XLSX file to review, analyze, and ask questions about its contents."}</p>
             </div>
-            {!document && !documentBusy ? (
+            {view === "resume" ? (
+              <ResumeBuilderContent
+                resumePrompt={resumePrompt}
+                onPromptChange={updateResumePrompt}
+                resumeBasics={resumeBasics}
+                onBasicsChange={updateResumeBasics}
+                onCreatePrompt={createResumeFromPrompt}
+                onCreateBasics={createResumeFromBasics}
+                busy={resumeCreationBusy}
+                complete={resumeCreationComplete}
+                resume={resumeStructure}
+                recommendations={resumeRecommendations}
+                conversationId={resumeCreationConversationId}
+                onOpenConversation={openConversation}
+                onUploadResume={() => resumeFileInput.current?.click()}
+                template={resumeTemplate}
+                onTemplateChange={setResumeTemplate}
+                onDownload={(format) => downloadStructuredResume(resumeStructure, format)}
+                editMode={resumeEditMode}
+                onToggleEdit={() => setResumeEditMode((editing) => !editing)}
+                onResumeChange={setResumeStructure}
+              />
+            ) : !document && !documentBusy ? (
               <>
                 {showGettingStarted && <div className="getting-started-card">
-                  <div><strong>New to Luma?</strong><span>Upload your resume, review the checklist, and choose a coaching tool. Your original stays unchanged.</span></div>
+                  <div><strong>New to Luma?</strong><span>Upload a document to review its contents or continue in chat with questions. Your original stays unchanged.</span></div>
                   <div className="getting-started-actions">
                     <button className="secondary-button" onClick={trySampleResume}>Try a fictional example</button>
                     <button className="icon-button" aria-label="Dismiss getting started" title="Dismiss" onClick={dismissGettingStarted}><Icon name="close" size={16} /></button>
@@ -932,79 +1647,15 @@ function App() {
                 </div>}
                 <button className="upload-dropzone" onClick={() => fileInput.current?.click()}>
                   <span className="upload-symbol"><Icon name="file" size={24} /></span>
-                  <strong>Upload your resume for a review</strong>
-                  <span>Word, PDF, or TXT · Up to 10 MB</span>
-                  <span className="dropzone-action">Choose a resume <Icon name="arrow" size={14} /></span>
+                  <strong>Upload a document to explore with Luma</strong>
+                  <span>DOCX, PDF, TXT, CSV, XLSX, or XLSM · Up to 10 MB</span>
+                  <span className="dropzone-action">Choose a file <Icon name="arrow" size={14} /></span>
                 </button>
                 <div className="resume-review-points">
-                  <span><Icon name="check" size={15} /> Clear, actionable feedback</span>
-                  <span><Icon name="check" size={15} /> Stronger bullet examples</span>
-                  <span><Icon name="check" size={15} /> Honest ATS keyword guidance</span>
+                  <span><Icon name="check" size={15} /> Ask questions about its contents</span>
+                  <span><Icon name="check" size={15} /> Summarize and extract key points</span>
+                  <span><Icon name="check" size={15} /> Original files remain unchanged</span>
                 </div>
-                <section className="resume-create-card">
-                  <span className="eyebrow">NO EXISTING RESUME? NO PROBLEM.</span>
-                  <h2>Create a resume from your details</h2>
-                  <p>Share the basics and Luma will organize them into a resume. You can leave optional sections blank; it won’t make up experience or skills.</p>
-                  <form className="resume-create-form" onSubmit={createResumeFromBasics}>
-                    <div className="resume-create-fields">
-                      <label>
-                        Full name
-                        <input value={resumeBasics.full_name} onChange={(event) => updateResumeBasics("full_name", event.target.value)} placeholder="e.g. Jordan Lee" maxLength={120} required />
-                      </label>
-                      <label>
-                        Target role
-                        <input value={resumeBasics.target_role} onChange={(event) => updateResumeBasics("target_role", event.target.value)} placeholder="e.g. Java Developer" maxLength={200} required />
-                      </label>
-                      <label>
-                        Email <span>Optional</span>
-                        <input type="email" value={resumeBasics.email} onChange={(event) => updateResumeBasics("email", event.target.value)} placeholder="you@example.com" maxLength={254} />
-                      </label>
-                      <label>
-                        Phone <span>Optional</span>
-                        <input value={resumeBasics.phone} onChange={(event) => updateResumeBasics("phone", event.target.value)} placeholder="Your phone number" maxLength={80} />
-                      </label>
-                      <label className="resume-create-wide">
-                        Education
-                        <textarea value={resumeBasics.education} onChange={(event) => updateResumeBasics("education", event.target.value)} placeholder="Degree, institution, graduation year, grade or CGPA" rows={3} maxLength={4000} required />
-                      </label>
-                      <label className="resume-create-wide">
-                        Skills <span>Optional</span>
-                        <textarea value={resumeBasics.skills} onChange={(event) => updateResumeBasics("skills", event.target.value)} placeholder="List skills you actually have, separated by commas or lines" rows={3} maxLength={4000} />
-                      </label>
-                      <label className="resume-create-wide">
-                        Work experience <span>Optional</span>
-                        <textarea value={resumeBasics.experience} onChange={(event) => updateResumeBasics("experience", event.target.value)} placeholder="Role, organization, dates, and what you did. Leave blank if you’re new to the field." rows={3} maxLength={6000} />
-                      </label>
-                      <label className="resume-create-wide">
-                        Projects <span>Optional</span>
-                        <textarea value={resumeBasics.projects} onChange={(event) => updateResumeBasics("projects", event.target.value)} placeholder="Project names, tools used, and your contributions." rows={3} maxLength={6000} />
-                      </label>
-                      <label>
-                        Achievements <span>Optional</span>
-                        <textarea value={resumeBasics.achievements} onChange={(event) => updateResumeBasics("achievements", event.target.value)} placeholder="Any verified awards or outcomes" rows={3} maxLength={4000} />
-                      </label>
-                      <label>
-                        Certifications <span>Optional</span>
-                        <textarea value={resumeBasics.certifications} onChange={(event) => updateResumeBasics("certifications", event.target.value)} placeholder="Certifications you’ve earned" rows={3} maxLength={4000} />
-                      </label>
-                    </div>
-                    <button className="primary-button" type="submit" disabled={resumeCreationBusy}>
-                      {resumeCreationBusy ? <><span className="spinner light" /> Creating your resume…</> : <><Icon name="sparkle" size={16} /> Create resume</>}
-                    </button>
-                    <p className="resume-create-note">Only details you provide are used. Check the draft for accuracy before downloading or sharing.</p>
-                  </form>
-                </section>
-                {resumeCreationComplete && resumeStructure && <section className="resume-created-result" aria-live="polite">
-                  <div className="tool-heading"><div><span className="eyebrow">YOUR NEW RESUME</span><h2>Review your draft</h2></div></div>
-                  <div className="resume-created-preview"><ResumePreview resume={resumeStructure} /></div>
-                  {resumeCreationConversationId && <div className="resume-history-link"><span>Saved to chat history</span><button type="button" onClick={() => openConversation(resumeCreationConversationId)}>Open saved chat</button></div>}
-                  {resumeStructure.missing_sections?.length > 0 && <p className="document-note">Not included because details weren’t provided: {resumeStructure.missing_sections.join(", ")}.</p>}
-                  <div className="template-picker">
-                    <div className="tool-heading"><div><span className="eyebrow">EXPORT STYLE</span><h3>Choose a template</h3></div></div>
-                    <div className="template-options">{RESUME_TEMPLATES.map((item) => <button className={`template-option ${resumeTemplate === item.id ? "selected" : ""}`} aria-pressed={resumeTemplate === item.id} key={item.id} onClick={() => setResumeTemplate(item.id)}><span className={`template-swatch ${item.id}`}><i /><i /><i /></span><strong>{item.title}</strong><small>{item.detail}</small></button>)}</div>
-                    <div className="structured-export-actions"><button className="primary-button" onClick={() => exportStructuredResume("pdf")}><Icon name="download" size={16} /> Download PDF</button><button className="secondary-button" onClick={() => exportStructuredResume("docx")}><Icon name="download" size={16} /> Download DOCX</button></div>
-                  </div>
-                </section>}
               </>
             ) : documentBusy && !document ? (
               <div className="document-loading"><span className="spinner" /> Reading your document…</div>
@@ -1025,9 +1676,27 @@ function App() {
                   {editedText && <p className="document-note ai-review-note">AI-generated edits can be inaccurate. Verify every factual claim before applying.</p>}
                 </section>
                 <section className="document-panel instruction-panel">
+                  {["csv", "xlsx", "xlsm"].includes(document.format) ? (
+                    <div className="data-document-assistant">
+                      <span className="eyebrow">DATA DOCUMENT</span>
+                      <h2>Explore this file with Luma.</h2>
+                      <p>Ask questions about its columns, totals, patterns, or important rows. Luma uses relevant excerpts and will say when the file does not contain enough evidence.</p>
+                      <button className="primary-button" type="button" onClick={() => askDocumentInChat(`Analyze the uploaded ${document.format.toUpperCase()} file. Explain its structure, summarize the most important information, and call out any trends or data-quality concerns supported by the file.`)}>
+                        <Icon name="sparkle" size={16} /> Analyze this data
+                      </button>
+                      <button className="secondary-button" type="button" onClick={() => askDocumentInChat(`Summarize the uploaded ${document.format.toUpperCase()} file and explain what its columns and rows represent. Use only evidence in the uploaded data.`)}>
+                        Explain the data
+                      </button>
+                      <p className="privacy-note">The extracted file stays in this browser session and is not saved with chat history. Reattach it to continue after leaving this session.</p>
+                    </div>
+                  ) : (
+                    <>
                   <span className="eyebrow">RESUME COACH</span>
                   <h2>Start with a thoughtful review.</h2>
                   <p>Get the biggest improvements first: what is working, what to strengthen, and how to tailor your resume to a role.</p>
+                  <button className="secondary-button document-chat-button" type="button" onClick={() => askDocumentInChat(`Analyze the uploaded document named "${document.name}". Summarize it and answer my follow-up questions using only its contents.`)}>
+                    <Icon name="sparkle" size={15} /> Ask Luma about this document
+                  </button>
                   <label className="role-label" htmlFor="target-role">Target role <span>Optional</span></label>
                   <input id="target-role" className="role-input" value={targetRole} onChange={(event) => setTargetRole(event.target.value)} placeholder="e.g. Junior DevOps Engineer" maxLength={200} />
                   <button className="primary-button resume-review-button" disabled={workspaceTaskBusy} onClick={analyzeResume}>
@@ -1082,10 +1751,10 @@ function App() {
                   <div className="template-picker">
                     <div className="tool-heading"><div><span className="eyebrow">OPTIONAL EXPORT STYLE</span><h3>Choose a template</h3></div></div>
                     <div className="template-options">{RESUME_TEMPLATES.map((item) => <button className={`template-option ${resumeTemplate === item.id ? "selected" : ""}`} aria-pressed={resumeTemplate === item.id} key={item.id} disabled={documentBusy} onClick={() => selectResumeTemplate(item.id)}><span className={`template-swatch ${item.id}`}><i /><i /><i /></span><strong>{item.title}</strong><small>{item.detail}</small></button>)}</div>
-                    {resumeStructure && <div className="structured-export-actions"><button className="primary-button" onClick={() => exportStructuredResume("pdf")}><Icon name="download" size={16} /> Download PDF</button><button className="secondary-button" onClick={() => exportStructuredResume("docx")}><Icon name="download" size={16} /> Download DOCX</button></div>}
+                    {resumeStructure && <div className="structured-export-actions"><button className="primary-button" onClick={() => exportStructuredResume("pdf")}><Icon name="download" size={16} /> Download PDF</button><button className="secondary-button" onClick={() => exportStructuredResume("docx")}><Icon name="download" size={16} /> Download DOCX</button><button className="secondary-button" onClick={() => exportStructuredResume("txt")}><Icon name="download" size={16} /> Download TXT</button></div>}
                     <p>Choose a professional template to preview and export the complete structured resume.</p>
                   </div>
-                  <input ref={referenceFileInput} className="visually-hidden" type="file" accept=".docx,.pdf,.txt" onChange={(event) => { selectReferenceResume(event.target.files?.[0] || null); event.target.value = ""; }} />
+                  <input ref={referenceFileInput} className="visually-hidden" type="file" aria-label="Select a reference resume" accept=".docx,.pdf,.txt" onChange={(event) => { selectReferenceResume(event.target.files?.[0] || null); event.target.value = ""; }} />
                   <div className="reference-resume-control">
                     <button className="secondary-button" type="button" disabled={workspaceTaskBusy} onClick={() => referenceFileInput.current?.click()}>
                       <Icon name="attach" size={15} /> {referenceFile ? "Change reference resume" : "Add a reference resume (optional)"}
@@ -1112,6 +1781,8 @@ function App() {
                     <p>These quick checks run in your browser and are general guidance, not a hiring score.</p>
                   </section>
                   <p className="format-disclaimer">{document.format === "pdf" ? "Original PDF page layout is retained when the document structure is preserved." : document.format === "docx" ? "Word paragraph and table structure is retained where possible; complex inline formatting may change." : "Your plain-text formatting is retained."}</p>
+                    </>
+                  )}
                 </section>
               </div>
             )}
@@ -1123,10 +1794,10 @@ function App() {
                 <div className="welcome">
                   <div className="welcome-mark"><Icon name="sparkle" size={22} /></div>
                   <span className="eyebrow">A THOUGHTFUL SPACE TO THINK</span>
-                  <h1>Good to see you.<br /><span>What can I help you with?</span></h1>
-                  <p>Bring a question, a rough draft, or just a thought you want to explore.</p>
+                  <h1>Welcome to LUMA.<br /><span>What would you like to create today?</span></h1>
+                  <p>Ask a question, create a document, explore an idea, or attach a file to discuss.</p>
                   <div className="suggestion-grid">
-                    {SUGGESTIONS.map((item) => <button className="suggestion-card" key={item.title} onClick={() => item.title === "Analyze a document" || item.title === "Summarize a PDF" ? fileInput.current?.click() : setMessage(item.prompt)}><span><Icon name={item.icon} size={17} /></span><strong>{item.title}</strong><Icon name="arrow" size={14} /></button>)}
+                    {SUGGESTIONS.map((item) => <button className="suggestion-card" key={item.title} onClick={() => item.title === "Analyze a document" || item.title === "Summarize a PDF" ? chatFileInput.current?.click() : setMessage(item.prompt)}><span><Icon name={item.icon} size={17} /></span><strong>{item.title}</strong><Icon name="arrow" size={14} /></button>)}
                   </div>
                   <div className="chat-template-section">
                     <div className="chat-template-heading">
@@ -1174,9 +1845,16 @@ function App() {
                           <span>Resume draft · review all details before using</span>
                           <button onClick={() => downloadStructuredResume(item.resume, "pdf")}><Icon name="download" size={14} /> PDF</button>
                           <button onClick={() => downloadStructuredResume(item.resume, "docx")}><Icon name="download" size={14} /> DOCX</button>
+                          <button onClick={() => downloadStructuredResume(item.resume, "txt")}><Icon name="download" size={14} /> TXT</button>
                         </div>}
                         {item.role === "assistant" && <div className="message-actions">
                           <button onClick={() => copyMessage(item.content, index)}><Icon name={copiedIndex === index ? "check" : "copy"} size={15} />{copiedIndex === index ? "Copied" : "Copy"}</button>
+                          {item.content && <button onClick={() => downloadMarkdown(item.content)}><Icon name="download" size={14} /> Download .md</button>}
+                          {item.content && (["txt", "pdf", "docx"].map((format) => (
+                            <button key={format} onClick={() => exportChatResponse(item.content, index, format)} disabled={exportingMessageIndex !== null}>
+                              <Icon name="download" size={14} /> {exportingMessageIndex === index ? "Exporting…" : format.toUpperCase()}
+                            </button>
+                          )))}
                           {index === lastAssistantIndex && !item.resume && <button onClick={() => sendMessage(messages[index - 1]?.content || "", { regenerate: true })} disabled={loading}><Icon name="refresh" size={15} /> Regenerate</button>}
                         </div>}
                       </div>
@@ -1188,10 +1866,12 @@ function App() {
             <div className="composer-wrap">
               <div className="composer">
                 {editingMessageId !== null && <div className="editing-message-banner"><span>Editing message</span><button type="button" onClick={cancelEditMessage}>Cancel</button></div>}
-                <textarea ref={messageInput} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} placeholder="Message Luma…" aria-label="Message Luma" rows={1} disabled={loading} />
+                {chatDocumentBusy && <div className="chat-document-status"><span className="spinner" /> Reading your attachment…</div>}
+                {chatDocument && <div className="chat-document-status attached"><Icon name="file" size={15} /><span title={chatDocument.name}>{chatDocument.name}</span><small>Available for this session</small><button type="button" aria-label="Remove attached document" title="Remove attached document" onClick={() => setChatDocument(null)}><Icon name="close" size={14} /></button></div>}
+                <textarea ref={messageInput} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} placeholder={chatDocument ? `Ask a question about ${chatDocument.name}…` : "Message Luma…"} aria-label="Message Luma" rows={1} disabled={loading} />
                 <div className="composer-footer">
                   <div className="composer-tools">
-                    <button className="composer-attach" aria-label="Attach a document" title="Attach a document" onClick={() => fileInput.current?.click()}><Icon name="attach" size={18} /><span>Attach</span></button>
+                    <button className="composer-attach" aria-label="Attach a document" title="Attach a document" onClick={() => chatFileInput.current?.click()} disabled={chatDocumentBusy}><Icon name="attach" size={18} /><span>Attach</span></button>
                     <label className="chat-template-select">
                       <span>Template</span>
                       <select value={chatTemplate} onChange={(event) => selectChatTemplate(event.target.value)} aria-label="Choose conversation template">
@@ -1200,7 +1880,7 @@ function App() {
                     </label>
                     <span className="composer-hint">Shift + Enter for a new line</span>
                   </div>
-                  <button className={`send-button ${loading ? "stop-generation" : ""}`} aria-label={loading ? "Stop generating" : "Send message"} title={loading ? "Stop generating" : "Send message"} onClick={loading ? stopGeneration : () => sendMessage()} disabled={!loading && !message.trim()}><Icon name={loading ? "stop" : "send"} size={17} /></button>
+                  <button className={`send-button ${loading ? "stop-generation" : ""}`} aria-label={loading ? "Stop generating" : "Send message"} title={loading ? "Stop generating" : "Send message"} onClick={loading ? stopGeneration : () => sendMessage()} disabled={!loading && (!message.trim() || chatDocumentBusy)}><Icon name={loading ? "stop" : "send"} size={17} /></button>
                 </div>
               </div>
               <p className="disclaimer">Luma can make mistakes. Please verify important information.</p>
@@ -1209,6 +1889,79 @@ function App() {
         )}
       </main>
     </div>
+  );
+}
+
+function App() {
+  const [user, setUser] = useState(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState("connecting");
+  const [connectionError, setConnectionError] = useState("");
+  const [checkAttempt, setCheckAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    async function connectToWorkspace() {
+      try {
+        let response = await apiFetch(`${API_URL}/auth/me`);
+        if (response.status === 401) {
+          response = await apiFetch(`${API_URL}/auth/guest`, { method: "POST" });
+        }
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw new Error(error.detail || "The Luma service is temporarily unavailable.");
+        }
+        const data = await response.json();
+        if (active) {
+          setUser(data.user);
+          setConnectionError("");
+          setWorkspaceStatus("ready");
+        }
+      } catch (error) {
+        if (active) {
+          setUser(null);
+          setConnectionError(error.message || "Could not connect to the Luma API.");
+          setWorkspaceStatus("error");
+        }
+      }
+    }
+
+    connectToWorkspace();
+    return () => { active = false; };
+  }, [checkAttempt]);
+
+  useEffect(() => {
+    function handleUnauthorized() {
+      setConnectionError("");
+      setWorkspaceStatus("connecting");
+      setCheckAttempt((attempt) => attempt + 1);
+    }
+    window.addEventListener("luma:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("luma:unauthorized", handleUnauthorized);
+  }, []);
+
+  if (workspaceStatus === "connecting") {
+    return <main className="connection-screen"><p role="status">Connecting to your Luma workspace…</p></main>;
+  }
+  if (!user) {
+    return (
+      <main className="connection-screen">
+        <section className="connection-message">
+          <h1>Luma is unavailable</h1>
+          <div className="inline-error" role="alert">
+            {connectionError}
+            <button type="button" onClick={() => { setWorkspaceStatus("connecting"); setCheckAttempt((attempt) => attempt + 1); }}>
+              Retry connection
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+  return (
+    <Workspace
+      key={user.id}
+      user={user}
+    />
   );
 }
 
