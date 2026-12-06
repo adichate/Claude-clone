@@ -99,6 +99,123 @@ class LumaApiTests(unittest.TestCase):
         self.assertIsInstance(response.json()["gemini_configured"], bool)
         self.assertNotIn("api_key", response.json())
 
+    def test_generated_document_is_private_editable_and_exported_from_saved_structure(self):
+        generated = {
+            "title": "Machine Learning Project Report",
+            "subtitle": "A concise planning document",
+            "document_type": "project report",
+            "template": "project-report",
+            "sections": [
+                {
+                    "heading": "Objectives",
+                    "level": 1,
+                    "blocks": [
+                        {"kind": "paragraph", "text": "Define a testable project scope."},
+                        {"kind": "bullets", "items": ["Set evaluation criteria"]},
+                        {
+                            "kind": "table",
+                            "headers": ["Stage", "Outcome"],
+                            "rows": [["Planning", "Scope defined"]],
+                        },
+                    ],
+                },
+                {
+                    "heading": "Conclusion",
+                    "level": 1,
+                    "page_break_before": True,
+                    "blocks": [{"kind": "paragraph", "text": "Evaluate results against the stated criteria."}],
+                },
+            ],
+            "references": ["User-provided course brief."],
+            "style": {"heading_color": "17365D", "page_numbers": True},
+        }
+        with patch.object(luma_app, "generate_reply", return_value=json.dumps(generated)):
+            response = self.client.post(
+                "/documents/generate",
+                json={"query": "Create a project report about machine learning", "template": "project-report"},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        document_id = response.json()["id"]
+        self.assertEqual(response.json()["document"]["title"], generated["title"])
+        self.assertIn("project-report", response.json()["document"]["template"])
+        library = self.client.get("/documents/library")
+        self.assertEqual([item["id"] for item in library.json()], [document_id])
+
+        updated = response.json()["document"]
+        updated["title"] = "Updated project report"
+        edited = self.client.patch(
+            f"/documents/{document_id}",
+            json={"document": updated},
+        )
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual(edited.json()["document"]["title"], "Updated project report")
+
+        expected_content = {
+            "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK"),
+            "pdf": ("application/pdf", b"%PDF-"),
+            "pptx": ("application/vnd.openxmlformats-officedocument.presentationml.presentation", b"PK"),
+            "txt": ("text/plain; charset=utf-8", b"Updated project report"),
+        }
+        for file_format, (mime_type, signature) in expected_content.items():
+            exported = self.client.get(f"/documents/{document_id}/export?format={file_format}")
+            self.assertEqual(exported.status_code, 200, exported.text)
+            self.assertEqual(exported.headers["content-type"], mime_type)
+            self.assertTrue(exported.content.startswith(signature))
+            if file_format == "pptx":
+                extracted = self.upload("report.pptx", exported.content)
+                self.assertEqual(extracted.status_code, 200, extracted.text)
+                self.assertIn("Updated project report", extracted.json()["text"])
+                self.assertIn("Scope defined", extracted.json()["text"])
+
+        regenerated_section = {
+            "heading": "Objectives and scope",
+            "level": 1,
+            "blocks": [{"kind": "paragraph", "text": "The project scope is defined before evaluation."}],
+        }
+        with patch.object(luma_app, "generate_reply", return_value=json.dumps(regenerated_section)):
+            regenerated = self.client.post(
+                f"/documents/{document_id}/sections/0/regenerate",
+                json={"instruction": "Clarify the scope"},
+            )
+        self.assertEqual(regenerated.status_code, 200, regenerated.text)
+        self.assertEqual(regenerated.json()["document"]["sections"][0]["heading"], "Objectives and scope")
+        self.assertEqual(self.client.get(f"/documents/{document_id}").json()["document"]["sections"][0]["heading"], "Objectives and scope")
+
+        instructed_document = regenerated.json()["document"]
+        instructed_document["style"]["heading_color"] = "1A365D"
+        with patch.object(luma_app, "generate_reply", return_value=json.dumps(instructed_document)):
+            instructed = self.client.post(
+                f"/documents/{document_id}/instruct",
+                json={"instruction": "Change the title and heading color to dark blue"},
+            )
+        self.assertEqual(instructed.status_code, 200, instructed.text)
+        self.assertEqual(instructed.json()["document"]["style"]["heading_color"], "1A365D")
+
+        other_client = TestClient(luma_app.app)
+        try:
+            self.assertEqual(other_client.post("/auth/guest").status_code, 201)
+            self.assertEqual(other_client.get(f"/documents/{document_id}").status_code, 404)
+            self.assertEqual(other_client.delete(f"/documents/{document_id}").status_code, 404)
+        finally:
+            other_client.close()
+
+    def test_generated_document_returns_clarification_without_saving_incomplete_draft(self):
+        clarification = {
+            "title": "Untitled document",
+            "document_type": "document",
+            "clarifying_questions": ["What topic should the report cover?"],
+            "sections": [],
+        }
+        with patch.object(luma_app, "generate_reply", return_value=json.dumps(clarification)):
+            response = self.client.post(
+                "/documents/generate",
+                json={"query": "Create a report"},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["clarification_required"])
+        self.assertEqual(len(response.json()["document"]["clarifying_questions"]), 1)
+        self.assertEqual(self.client.get("/documents/library").json(), [])
+
     def test_authentication_login_logout_and_session_revocation(self):
         response = self.client.get("/auth/me")
         self.assertEqual(response.status_code, 200)

@@ -49,7 +49,43 @@ const CHAT_TEMPLATES = [
   { id: "summarize", title: "Summarize", prompt: "Summarize the following in clear sections, highlighting the key points:\n\n" },
   { id: "code", title: "Code", prompt: "Help me implement this, including a concise explanation and relevant code:\n\n" },
 ];
+const DOCUMENT_TEMPLATES = [
+  ["auto", "Let Luma choose"],
+  ["academic-report", "Academic Report"],
+  ["research-paper", "Research Paper"],
+  ["project-report", "Project Report"],
+  ["business-proposal", "Business Proposal"],
+  ["professional-resume", "Professional Resume"],
+  ["internship-report", "Internship Report"],
+  ["technical-documentation", "Technical Documentation"],
+  ["meeting-report", "Meeting Report"],
+  ["company-profile", "Company Profile"],
+  ["college-assignment", "College Assignment"],
+];
 const RESUME_CREATE_INTENT = /\b(?:create|make|build|write|generate|draft)\b[\s\S]{0,100}\b(?:resume|résumé|cv)\b|\b(?:resume|résumé|cv)\b[\s\S]{0,100}\b(?:create|make|build|write|generate|draft)\b|\b(?:need|want)\s+(?:a|an|my|new)\s+(?:professional\s+)?(?:resume|résumé|cv)\b|\b(?:export|download)\b[\s\S]{0,100}\b(?:resume|résumé|cv)\b|\b(?:resume|résumé|cv)\b[\s\S]{0,100}\b(?:export|download|pdf)\b/i;
+const isDocumentGenerationRequest = (text) => (
+  /\b(?:create|make|write|draft|generate|prepare|build)\b/i.test(text)
+  && /\b(?:document|report|research paper|business proposal|college assignment|internship report|technical documentation|meeting report|company profile|project synopsis|presentation|assignment)\b/i.test(text)
+);
+const isDocumentModificationRequest = (text) => (
+  /\b(?:change|update|edit|add|remove|reorder|move|format|regenerate|polish|professionalize)\b/i.test(text)
+  || /\bmake\b[\s\S]{0,80}\b(?:all (?:main )?headings|the title|(?:the|my) (?:document|report)|this|it)\b[\s\S]{0,60}\b(?:bold|italic|underline|professional|concise|shorter|longer|formal)\b/i.test(text)
+)
+&& (
+  /\b(?:document|report|section|heading|title|subtitle|color|colour|table of contents|page number|font|conclusion|chapter)\b/i.test(text)
+  || (/\b(?:it|this|that)\b/i.test(text) && /\b(?:professional|concise|shorter|longer|formal|readable)\b/i.test(text))
+);
+const getRequestedDocumentFormat = (text) => {
+  const match = text.match(/\b(?:to|into|as)\s+(?:a\s+)?(pdf|docx|word|pptx|powerpoint|txt|text)\b|\b(?:download|export)\s+(?:as\s+)?(pdf|docx|word|pptx|powerpoint|txt|text)\b/i)
+    || text.match(/\b(?:create|make|turn|convert|export|download)\b[\s\S]{0,40}\b(pdf|docx|word|pptx|powerpoint|txt|text)\b[\s\S]{0,40}\b(?:from|of)\b/i);
+  const format = (match?.[1] || match?.[2] || "").toLowerCase();
+  return format === "word" ? "docx" : format === "powerpoint" ? "pptx" : format === "text" ? "txt" : format || null;
+};
+const isDocumentConversionRequest = (text) => (
+  Boolean(getRequestedDocumentFormat(text))
+  && /\b(?:convert|create|make|turn|export|download)\b/i.test(text)
+  && /\b(?:from|this|the|my|existing|document|report|presentation|it)\b/i.test(text)
+);
 const isProjectGenerationRequest = (text) => (
   /\b(?:create|build|generate|scaffold|make)\b/i.test(text)
   && /\b(?:project|application|app|website)\b/i.test(text)
@@ -522,6 +558,263 @@ function ProjectStudioContent({
   );
 }
 
+function DocumentGenerationPanel({
+  query,
+  onQueryChange,
+  template,
+  onTemplateChange,
+  onGenerate,
+  busy,
+  questions,
+  library,
+  onOpen,
+  onDelete,
+  onUpload,
+}) {
+  return (
+    <div className="document-generation-panel">
+      <form className="document-generator-form" onSubmit={onGenerate}>
+        <div className="document-generator-title">
+          <div><span className="eyebrow">AI DOCUMENT GENERATOR</span><h2>Describe the document you need.</h2></div>
+          <button type="button" className="secondary-button" onClick={onUpload}><Icon name="attach" size={15} /> Upload existing</button>
+        </div>
+        <p>Tell Luma the topic, audience, purpose, and any requirements. It will choose a useful structure, ask when essential details are missing, and avoid filler.</p>
+        <label className="document-query-label" htmlFor="document-query">Your instructions</label>
+        <textarea id="document-query" value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder="Create a professional project report on machine learning for a final-year computer science course. Include objectives, methodology, evaluation criteria, limitations, and references." rows={5} minLength={5} maxLength={20000} required disabled={busy} />
+        <div className="document-generator-controls">
+          <label>Template
+            <select value={template} onChange={(event) => onTemplateChange(event.target.value)} disabled={busy}>
+              {DOCUMENT_TEMPLATES.map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+            </select>
+          </label>
+          <button className="primary-button" type="submit" disabled={busy || query.trim().length < 5}>
+            {busy ? <><span className="spinner light" /> Creating document…</> : <><Icon name="sparkle" size={16} /> Generate document</>}
+          </button>
+        </div>
+        {questions.length > 0 && <div className="document-clarifications" role="status"><strong>A little more detail is needed:</strong><ul>{questions.map((question, index) => <li key={index}>{question}</li>)}</ul><span>Answer in the instructions above, then generate again.</span></div>}
+      </form>
+      {library.length > 0 && <section className="document-library">
+        <div className="tool-heading"><div><span className="eyebrow">SAVED DOCUMENTS</span><h3>Your document history</h3></div></div>
+        <ul>{library.map((item) => <li key={item.id}>
+          <button type="button" onClick={() => onOpen(item.id)}><strong>{item.title}</strong><small>{item.document_type} · Updated {new Date(item.updated_at).toLocaleDateString()}</small></button>
+          <button className="icon-button" type="button" aria-label={`Delete ${item.title}`} title="Delete document" onClick={() => onDelete(item.id)}><Icon name="trash" size={15} /></button>
+        </li>)}</ul>
+      </section>}
+    </div>
+  );
+}
+
+function GeneratedChartEditor({ block, onChange }) {
+  const updateSeries = (seriesIndex, transform) => onChange({
+    ...block,
+    series: block.series.map((series, index) => index === seriesIndex ? transform(series) : series),
+  });
+  const addCategory = () => {
+    if (block.categories.length >= 20) return;
+    onChange({
+      ...block,
+      categories: [...block.categories, "New category"],
+      series: block.series.map((series) => ({ ...series, values: [...series.values, 0] })),
+    });
+  };
+  const removeCategory = (categoryIndex) => onChange({
+    ...block,
+    categories: block.categories.filter((_, index) => index !== categoryIndex),
+    series: block.series.map((series) => ({ ...series, values: series.values.filter((_, index) => index !== categoryIndex) })),
+  });
+
+  return (
+    <div className="generated-chart-editor">
+      <label>Chart title<input value={block.title} maxLength={180} onChange={(event) => onChange({ ...block, title: event.target.value })} /></label>
+      <label>Chart type<select value={block.chart_type} onChange={(event) => onChange({ ...block, chart_type: event.target.value })}>{["column", "bar", "line", "pie"].map((type) => <option key={type} disabled={type === "pie" && block.series.length > 1}>{type}</option>)}</select></label>
+      <div className="generated-chart-row generated-chart-series-head"><span>Category</span>{block.series.map((series, index) => <input key={index} aria-label={`Chart series ${index + 1} name`} value={series.name} maxLength={80} onChange={(event) => updateSeries(index, (current) => ({ ...current, name: event.target.value }))} />)}</div>
+      {block.categories.map((category, categoryIndex) => <div className="generated-chart-row" key={categoryIndex}>
+        <input aria-label={`Chart category ${categoryIndex + 1}`} value={category} onChange={(event) => onChange({ ...block, categories: block.categories.map((value, index) => index === categoryIndex ? event.target.value : value) })} />
+        {block.series.map((series, seriesIndex) => <input key={seriesIndex} type="number" aria-label={`${series.name} value for ${category}`} value={series.values[categoryIndex] ?? 0} onChange={(event) => updateSeries(seriesIndex, (current) => ({ ...current, values: current.values.map((value, index) => index === categoryIndex ? Number(event.target.value) : value) }))} />)}
+        <button type="button" aria-label={`Remove category ${categoryIndex + 1}`} disabled={block.categories.length <= 1} onClick={() => removeCategory(categoryIndex)}>×</button>
+      </div>)}
+      <div className="generated-chart-actions">
+        <button type="button" disabled={block.categories.length >= 20} onClick={addCategory}>Add category</button>
+        <button type="button" disabled={block.series.length >= 5 || block.chart_type === "pie"} onClick={() => onChange({ ...block, series: [...block.series, { name: `Series ${block.series.length + 1}`, values: block.categories.map(() => 0) }] })}>Add series</button>
+        {block.series.length > 1 && <button type="button" onClick={() => onChange({ ...block, series: block.series.slice(0, -1) })}>Remove last series</button>}
+      </div>
+    </div>
+  );
+}
+
+function GeneratedDocumentEditor({
+  id,
+  document,
+  dirty,
+  saving,
+  onChange,
+  onDirty,
+  onSave,
+  onExport,
+  onRegenerate,
+  onBack,
+  regeneratingIndex,
+  clarifyingQuestions,
+  onClarificationResponse,
+}) {
+  const [previewPage, setPreviewPage] = useState(0);
+  const [sectionInstructions, setSectionInstructions] = useState({});
+  const [clarificationAnswer, setClarificationAnswer] = useState("");
+  const sections = document.sections || [];
+  const pageCount = 1 + sections.length + (document.references?.length ? 1 : 0);
+  const previewSection = previewPage > 0 && previewPage <= sections.length ? sections[previewPage - 1] : null;
+  const changeDocument = (transform) => {
+    onChange((current) => transform(current));
+    onDirty();
+  };
+  const changeStyle = (field, value) => changeDocument((current) => ({ ...current, style: { ...current.style, [field]: value } }));
+  const changeSection = (sectionIndex, transform) => changeDocument((current) => ({
+    ...current,
+    sections: current.sections.map((section, index) => index === sectionIndex ? transform(section) : section),
+  }));
+  const changeBlock = (sectionIndex, blockIndex, transform) => changeSection(sectionIndex, (section) => ({
+    ...section,
+    blocks: section.blocks.map((block, index) => index === blockIndex ? transform(block) : block),
+  }));
+  const moveSection = (index, offset) => changeDocument((current) => {
+    const next = [...current.sections];
+    const target = index + offset;
+    if (target < 0 || target >= next.length) return current;
+    [next[index], next[target]] = [next[target], next[index]];
+    return { ...current, sections: next };
+  });
+  const colorInput = (field, value) => changeStyle(field, value.replace("#", "").toUpperCase());
+  const changeTemplate = (template) => {
+    const palette = {
+      "academic-report": ["17365D", "2878A5"],
+      "research-paper": ["263238", "426B8A"],
+      "project-report": ["17365D", "2878A5"],
+      "business-proposal": ["234E52", "2C7A7B"],
+      "professional-resume": ["243B53", "486581"],
+      "internship-report": ["285E61", "319795"],
+      "technical-documentation": ["1A365D", "3182CE"],
+      "meeting-report": ["3C366B", "6B46C1"],
+      "company-profile": ["234E52", "38A169"],
+      "college-assignment": ["44337A", "805AD5"],
+    }[template];
+    onChange((current) => ({
+      ...current,
+      template,
+      style: palette ? { ...current.style, heading_color: palette[0], accent_color: palette[1] } : current.style,
+    }));
+    onDirty();
+  };
+  const currentPageLabel = previewPage === 0 ? "Title" : previewPage <= sections.length ? sections[previewPage - 1]?.heading : "References";
+
+  return (
+    <div className="generated-document-workspace">
+      <div className="generated-document-toolbar">
+        <div><span className="eyebrow">DOCUMENT EDITOR</span><h2>{document.title}</h2><small>{dirty ? "Unsaved changes" : "All changes saved"} · {document.document_type}</small></div>
+        <div className="generated-document-actions">
+          <button type="button" className="secondary-button" onClick={onBack}>Document library</button>
+          <button type="button" className="secondary-button" onClick={onSave} disabled={!dirty || saving}>{saving ? "Saving…" : "Save changes"}</button>
+        </div>
+      </div>
+      {clarifyingQuestions.length > 0 && <div className="document-clarifications" role="status"><strong>Luma needs a detail before applying your instruction:</strong><ul>{clarifyingQuestions.map((question, index) => <li key={index}>{question}</li>)}</ul><textarea value={clarificationAnswer} onChange={(event) => setClarificationAnswer(event.target.value)} placeholder="Add the missing detail" rows={2} maxLength={4000} /><button className="primary-button" type="button" disabled={clarificationAnswer.trim().length < 2} onClick={() => { onClarificationResponse(clarificationAnswer); setClarificationAnswer(""); }}>Continue</button></div>}
+      <div className="generated-document-layout">
+        <section className="generated-document-preview-panel">
+          <div className="generated-preview-heading">
+            <div><span className="eyebrow">LIVE PREVIEW</span><strong>{currentPageLabel}</strong></div>
+            <div className="document-page-navigation">
+              <button type="button" className="secondary-button" onClick={() => setPreviewPage((page) => Math.max(0, page - 1))} disabled={previewPage === 0}>Previous</button>
+              <span>{previewPage + 1} / {pageCount}</span>
+              <button type="button" className="secondary-button" onClick={() => setPreviewPage((page) => Math.min(pageCount - 1, page + 1))} disabled={previewPage >= pageCount - 1}>Next</button>
+            </div>
+          </div>
+          <article className="generated-document-page" style={{ fontFamily: document.style.font_family, color: `#${document.style.text_color}`, backgroundColor: `#${document.style.background_color}`, "--document-heading": `#${document.style.heading_color}`, "--document-accent": `#${document.style.accent_color}`, "--document-body-size": `${document.style.body_size}px`, "--document-title-size": `${document.style.title_size}px`, "--document-h1-size": `${document.style.heading_1_size}px`, "--document-h2-size": `${document.style.heading_2_size}px`, "--document-h3-size": `${document.style.heading_3_size}px`, lineHeight: document.style.line_spacing, textAlign: document.style.alignment }}>
+            {previewPage === 0 ? <>
+              <h1>{document.title}</h1>
+              {document.subtitle && <p className="generated-document-subtitle">{document.subtitle}</p>}
+              <small>{document.document_type}</small>
+            </> : previewSection ? <>
+              <h2 className={`generated-heading-level-${previewSection.level}`}>{previewSection.heading}</h2>
+              {previewSection.blocks.map((block, blockIndex) => block.kind === "paragraph" ? <p key={blockIndex} style={{ fontWeight: block.bold ? 700 : 400, fontStyle: block.italic ? "italic" : "normal", textDecoration: block.underline ? "underline" : "none", textAlign: block.alignment || document.style.alignment }}>{block.text}</p> : block.kind === "table" ? (
+                <table key={blockIndex}><thead><tr>{block.headers.map((header, index) => <th key={index}>{header}</th>)}</tr></thead><tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table>
+              ) : block.kind === "chart" ? (
+                <div className="generated-chart-preview" key={blockIndex}><strong>{block.title || "Chart data"}</strong><table><thead><tr><th>Category</th>{block.series.map((series, index) => <th key={index}>{series.name}</th>)}</tr></thead><tbody>{block.categories.map((category, categoryIndex) => <tr key={categoryIndex}><td>{category}</td>{block.series.map((series, seriesIndex) => <td key={seriesIndex}>{series.values[categoryIndex]}</td>)}</tr>)}</tbody></table></div>
+              ) : block.kind === "numbered" ? <ol key={blockIndex}>{block.items.map((item, index) => <li key={index}>{item}</li>)}</ol> : <ul key={blockIndex}>{block.items.map((item, index) => <li key={index}>{item}</li>)}</ul>)}
+            </> : <><h2>References</h2><ol>{(document.references || []).map((reference, index) => <li key={index}>{reference}</li>)}</ol></>}
+            <footer>{document.style.footer || document.title}{document.style.page_numbers ? ` · ${previewPage + 1}` : ""}</footer>
+          </article>
+          <p className="document-preview-disclaimer">Preview pages are section-based; final pagination can vary by export format and installed fonts.</p>
+        </section>
+        <section className="generated-document-controls">
+          <div className="document-control-section">
+            <div className="tool-heading"><div><span className="eyebrow">CONTENT</span><h3>Document details</h3></div></div>
+            <label>Title<input value={document.title} maxLength={200} onChange={(event) => changeDocument((current) => ({ ...current, title: event.target.value }))} /></label>
+            <label>Subtitle<input value={document.subtitle} maxLength={300} onChange={(event) => changeDocument((current) => ({ ...current, subtitle: event.target.value }))} /></label>
+            <label>Template<select value={document.template} onChange={(event) => changeTemplate(event.target.value)}>
+              {DOCUMENT_TEMPLATES.map(([templateId, name]) => <option value={templateId} key={templateId}>{name}</option>)}
+            </select></label>
+            <div className="generated-style-grid">
+              <label>Font<select value={document.style.font_family} onChange={(event) => changeStyle("font_family", event.target.value)}>{["Arial", "Calibri", "Georgia", "Times New Roman", "Courier New"].map((font) => <option key={font}>{font}</option>)}</select></label>
+              <label>Body size<input type="number" min="8" max="16" value={document.style.body_size} onChange={(event) => changeStyle("body_size", Number(event.target.value))} /></label>
+              <label>Title size<input type="number" min="20" max="40" value={document.style.title_size} onChange={(event) => changeStyle("title_size", Number(event.target.value))} /></label>
+              <label>H1 size<input type="number" min="14" max="28" value={document.style.heading_1_size} onChange={(event) => changeStyle("heading_1_size", Number(event.target.value))} /></label>
+              <label>H2 size<input type="number" min="12" max="22" value={document.style.heading_2_size} onChange={(event) => changeStyle("heading_2_size", Number(event.target.value))} /></label>
+              <label>H3 size<input type="number" min="10" max="18" value={document.style.heading_3_size} onChange={(event) => changeStyle("heading_3_size", Number(event.target.value))} /></label>
+              <label>Heading color<input type="color" value={`#${document.style.heading_color}`} onChange={(event) => colorInput("heading_color", event.target.value)} /></label>
+              <label>Accent color<input type="color" value={`#${document.style.accent_color}`} onChange={(event) => colorInput("accent_color", event.target.value)} /></label>
+              <label>Text color<input type="color" value={`#${document.style.text_color}`} onChange={(event) => colorInput("text_color", event.target.value)} /></label>
+              <label>Page background<input type="color" value={`#${document.style.background_color}`} onChange={(event) => colorInput("background_color", event.target.value)} /></label>
+              <label>Alignment<select value={document.style.alignment} onChange={(event) => changeStyle("alignment", event.target.value)}>{["left", "center", "right", "justify"].map((alignment) => <option key={alignment}>{alignment}</option>)}</select></label>
+              <label>Line spacing<input type="number" min="1" max="2" step="0.05" value={document.style.line_spacing} onChange={(event) => changeStyle("line_spacing", Number(event.target.value))} /></label>
+              <label>Paragraph spacing<input type="number" min="0" max="24" value={document.style.paragraph_spacing} onChange={(event) => changeStyle("paragraph_spacing", Number(event.target.value))} /></label>
+              {["top", "bottom", "left", "right"].map((edge) => <label key={edge}>{edge} margin (in)<input type="number" min="0.4" max="1.5" step="0.05" value={document.style[`margin_${edge}`]} onChange={(event) => changeStyle(`margin_${edge}`, Number(event.target.value))} /></label>)}
+            </div>
+            <label>Header<input value={document.style.header} maxLength={160} onChange={(event) => changeStyle("header", event.target.value)} /></label>
+            <label>Footer<input value={document.style.footer} maxLength={160} onChange={(event) => changeStyle("footer", event.target.value)} /></label>
+            <label className="document-checkbox"><input type="checkbox" checked={document.style.table_of_contents} onChange={(event) => changeStyle("table_of_contents", event.target.checked)} /> Include a table of contents</label>
+            <label className="document-checkbox"><input type="checkbox" checked={document.style.page_numbers} onChange={(event) => changeStyle("page_numbers", event.target.checked)} /> Include page numbers</label>
+          </div>
+          <div className="document-control-section">
+            <div className="tool-heading"><div><span className="eyebrow">STRUCTURE</span><h3>Sections and content</h3></div><button className="secondary-button" type="button" onClick={() => changeDocument((current) => ({ ...current, sections: [...current.sections, { heading: "New section", level: 1, page_break_before: false, blocks: [{ kind: "paragraph", text: "" }] }] }))}>Add section</button></div>
+            {sections.map((section, sectionIndex) => <article className="generated-section-editor" key={`${sectionIndex}-${section.heading}`}>
+              <div className="generated-section-editor-heading">
+                <strong>Section {sectionIndex + 1}</strong>
+                <div>
+                  <button type="button" title="Move up" disabled={sectionIndex === 0} onClick={() => moveSection(sectionIndex, -1)}>↑</button>
+                  <button type="button" title="Move down" disabled={sectionIndex === sections.length - 1} onClick={() => moveSection(sectionIndex, 1)}>↓</button>
+                  <button type="button" title="Remove section" onClick={() => changeDocument((current) => ({ ...current, sections: current.sections.filter((_, index) => index !== sectionIndex) }))}>×</button>
+                </div>
+              </div>
+              <label>Heading<input value={section.heading} maxLength={180} onChange={(event) => changeSection(sectionIndex, (current) => ({ ...current, heading: event.target.value }))} /></label>
+              <label>Heading level<select value={section.level} onChange={(event) => changeSection(sectionIndex, (current) => ({ ...current, level: Number(event.target.value) }))}>{[1, 2, 3].map((level) => <option value={level} key={level}>H{level}</option>)}</select></label>
+              <label className="document-checkbox"><input type="checkbox" checked={section.page_break_before} onChange={(event) => changeSection(sectionIndex, (current) => ({ ...current, page_break_before: event.target.checked }))} /> Start on a new page</label>
+              {section.blocks.map((block, blockIndex) => <div className="generated-block-editor" key={blockIndex}>
+                {block.kind === "paragraph" ? <><textarea aria-label={`Section ${sectionIndex + 1} paragraph ${blockIndex + 1}`} value={block.text} rows={4} maxLength={8000} onChange={(event) => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, text: event.target.value }))} /><div className="generated-paragraph-style-row">{["bold", "italic", "underline"].map((field) => <label className="document-checkbox" key={field}><input type="checkbox" checked={Boolean(block[field])} onChange={(event) => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, [field]: event.target.checked }))} /> {field}</label>)}<select aria-label="Paragraph alignment" value={block.alignment || ""} onChange={(event) => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, alignment: event.target.value || null }))}><option value="">Default alignment</option>{["left", "center", "right", "justify"].map((alignment) => <option key={alignment}>{alignment}</option>)}</select></div></> : block.kind === "chart" ? (
+                  <GeneratedChartEditor block={block} onChange={(next) => changeBlock(sectionIndex, blockIndex, () => next)} />
+                ) : block.kind === "table" ? (
+                  <div className="generated-table-editor"><div className="generated-table-row">{block.headers.map((header, columnIndex) => <input aria-label={`Table header ${columnIndex + 1}`} key={columnIndex} value={header} onChange={(event) => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, headers: current.headers.map((value, index) => index === columnIndex ? event.target.value : value) }))} />)}</div>{block.rows.map((row, rowIndex) => <div className="generated-table-row" key={rowIndex}>{block.headers.map((_, columnIndex) => <input aria-label={`Table row ${rowIndex + 1}, column ${columnIndex + 1}`} key={columnIndex} value={row[columnIndex] || ""} onChange={(event) => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, rows: current.rows.map((values, index) => index === rowIndex ? values.map((value, cellIndex) => cellIndex === columnIndex ? event.target.value : value) : values) }))} />)}<button type="button" onClick={() => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, rows: current.rows.filter((_, index) => index !== rowIndex) }))}>Remove</button></div>)}<button type="button" onClick={() => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, rows: [...current.rows, current.headers.map(() => "")] }))}>Add table row</button></div>
+                ) : <div className="generated-list-editor">{block.items.map((item, itemIndex) => <div key={itemIndex}><input value={item} aria-label={`List item ${itemIndex + 1}`} onChange={(event) => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, items: current.items.map((value, index) => index === itemIndex ? event.target.value : value) }))} /><button type="button" onClick={() => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, items: current.items.filter((_, index) => index !== itemIndex) }))}>×</button></div>)}<button type="button" onClick={() => changeBlock(sectionIndex, blockIndex, (current) => ({ ...current, items: [...current.items, ""] }))}>Add list item</button></div>}
+                <button className="generated-remove-block" type="button" onClick={() => changeSection(sectionIndex, (current) => ({ ...current, blocks: current.blocks.filter((_, index) => index !== blockIndex) }))}>Remove content block</button>
+              </div>)}
+              <div className="generated-block-actions">
+                <button type="button" onClick={() => changeSection(sectionIndex, (current) => ({ ...current, blocks: [...current.blocks, { kind: "paragraph", text: "" }] }))}>Add paragraph</button>
+                <button type="button" onClick={() => changeSection(sectionIndex, (current) => ({ ...current, blocks: [...current.blocks, { kind: "bullets", items: [""] }] }))}>Add bullets</button>
+                <button type="button" onClick={() => changeSection(sectionIndex, (current) => ({ ...current, blocks: [...current.blocks, { kind: "table", headers: ["Column 1", "Column 2"], rows: [["", ""]] }] }))}>Add table</button>
+              </div>
+              <textarea className="regenerate-section-input" value={sectionInstructions[sectionIndex] || ""} onChange={(event) => setSectionInstructions((current) => ({ ...current, [sectionIndex]: event.target.value }))} placeholder="Optional instructions for regenerating this section" rows={2} maxLength={4000} />
+              <button className="secondary-button" type="button" disabled={!id || regeneratingIndex === sectionIndex} onClick={() => onRegenerate(sectionIndex, sectionInstructions[sectionIndex] || "")}>{regeneratingIndex === sectionIndex ? "Regenerating…" : "Regenerate section with AI"}</button>
+            </article>)}
+            <label className="document-references-label">References, one per line<textarea rows={4} value={(document.references || []).join("\n")} onChange={(event) => changeDocument((current) => ({ ...current, references: event.target.value.split("\n").filter((line) => line.trim()) }))} /></label>
+          </div>
+          <div className="document-export-section">
+            <div className="tool-heading"><div><span className="eyebrow">EXPORT</span><h3>Download your document</h3></div></div>
+            <div className="generated-export-buttons">{["pdf", "docx", "pptx", "txt"].map((format) => <button key={format} className={format === "pdf" ? "primary-button" : "secondary-button"} type="button" onClick={() => onExport(format)}>{format.toUpperCase()}</button>)}</div>
+            <p className="privacy-note">Exports use the saved editable structure and current formatting. Verify factual claims and any references before sharing.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 function Workspace({ user }) {
   const [theme, setTheme] = useState(() => localStorage.getItem("luma-theme") || "light");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("luma-sidebar-collapsed") === "true");
@@ -535,6 +828,17 @@ function Workspace({ user }) {
   const [view, setView] = useState("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [document, setDocument] = useState(null);
+  const [generatedDocumentId, setGeneratedDocumentId] = useState(null);
+  const [generatedDocument, setGeneratedDocument] = useState(null);
+  const [generatedDocumentDirty, setGeneratedDocumentDirty] = useState(false);
+  const [documentQuery, setDocumentQuery] = useState("");
+  const [documentTemplate, setDocumentTemplate] = useState("auto");
+  const [documentQuestions, setDocumentQuestions] = useState([]);
+  const [pendingDocumentInstruction, setPendingDocumentInstruction] = useState("");
+  const [generatedDocuments, setGeneratedDocuments] = useState([]);
+  const [documentGenerationBusy, setDocumentGenerationBusy] = useState(false);
+  const [documentSaving, setDocumentSaving] = useState(false);
+  const [regeneratingSectionIndex, setRegeneratingSectionIndex] = useState(null);
   const [chatDocument, setChatDocument] = useState(null);
   const [chatDocumentBusy, setChatDocumentBusy] = useState(false);
   const [referenceFile, setReferenceFile] = useState(null);
@@ -630,6 +934,10 @@ function Workspace({ user }) {
   }, [user.id]);
 
   useEffect(() => {
+    if (view === "documents") loadGeneratedDocuments();
+  }, [view]);
+
+  useEffect(() => {
     if (scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight;
   }, [messages, loading]);
 
@@ -649,6 +957,201 @@ function Workspace({ user }) {
     } catch {
       setNotice("Connect to the backend to load saved conversations.");
     }
+  }
+
+  async function loadGeneratedDocuments() {
+    try {
+      const response = await apiFetch(`${API_URL}/documents/library`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Saved documents could not be loaded.");
+      setGeneratedDocuments(data);
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+    }
+  }
+
+  async function generateDocument(queryOverride = documentQuery, templateOverride = documentTemplate) {
+    const query = queryOverride.trim();
+    if (query.length < 5 || documentGenerationBusy) return;
+    setDocumentGenerationBusy(true);
+    setNotice("");
+    setDocumentQuestions([]);
+    setPendingDocumentInstruction("");
+    setGeneratedDocument(null);
+    setGeneratedDocumentId(null);
+    setGeneratedDocumentDirty(false);
+    try {
+      const response = await apiFetch(`${API_URL}/documents/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, template: templateOverride }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "The document could not be generated.");
+      if (data.clarification_required) {
+        setDocumentQuestions(data.document.clarifying_questions || []);
+        return;
+      }
+      setGeneratedDocument(data.document);
+      setGeneratedDocumentId(data.id);
+      setDocument(null);
+      setDocumentQuery(query);
+      setView("documents");
+      await loadGeneratedDocuments();
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service. Check the backend connection." : error.message);
+    } finally {
+      setDocumentGenerationBusy(false);
+    }
+  }
+
+  async function openGeneratedDocument(id) {
+    try {
+      const response = await apiFetch(`${API_URL}/documents/${encodeURIComponent(id)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "This document could not be opened.");
+      setGeneratedDocumentId(data.id);
+      setGeneratedDocument(data.document);
+      setGeneratedDocumentDirty(false);
+      setDocumentQuestions([]);
+      setPendingDocumentInstruction("");
+      setDocument(null);
+      setView("documents");
+      setNotice("");
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+    }
+  }
+
+  async function saveGeneratedDocument() {
+    if (!generatedDocumentId || !generatedDocument) return false;
+    setDocumentSaving(true);
+    try {
+      const response = await apiFetch(`${API_URL}/documents/${encodeURIComponent(generatedDocumentId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document: generatedDocument }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Document changes could not be saved.");
+      setGeneratedDocument(data.document);
+      setGeneratedDocumentDirty(false);
+      await loadGeneratedDocuments();
+      return true;
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+      return false;
+    } finally {
+      setDocumentSaving(false);
+    }
+  }
+
+  async function exportGeneratedDocument(format) {
+    if (generatedDocumentDirty && !(await saveGeneratedDocument())) return;
+    if (!generatedDocumentId) return;
+    try {
+      const response = await apiFetch(`${API_URL}/documents/${encodeURIComponent(generatedDocumentId)}/export?format=${encodeURIComponent(format)}`);
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.detail || `The ${format.toUpperCase()} export failed.`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = window.document.createElement("a");
+      link.href = url;
+      link.download = `${(generatedDocument.title || "luma-document").replace(/[^\w.-]+/g, "-")}.${format}`;
+      window.document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+    }
+  }
+
+  async function regenerateDocumentSection(index, instruction) {
+    if (!generatedDocumentId || regeneratingSectionIndex !== null) return;
+    if (generatedDocumentDirty && !(await saveGeneratedDocument())) return;
+    setRegeneratingSectionIndex(index);
+    try {
+      const response = await apiFetch(`${API_URL}/documents/${encodeURIComponent(generatedDocumentId)}/sections/${index}/regenerate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "The section could not be regenerated.");
+      setGeneratedDocument(data.document);
+      setGeneratedDocumentDirty(false);
+      setNotice("");
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+    } finally {
+      setRegeneratingSectionIndex(null);
+    }
+  }
+
+  async function applyGeneratedDocumentInstruction(instruction) {
+    if (!generatedDocumentId) return;
+    if (generatedDocumentDirty && !(await saveGeneratedDocument())) return;
+    try {
+      const response = await apiFetch(`${API_URL}/documents/${encodeURIComponent(generatedDocumentId)}/instruct`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "The document instruction could not be applied.");
+      if (data.clarification_required) {
+        setDocumentQuestions(data.document.clarifying_questions || []);
+        setPendingDocumentInstruction(instruction);
+        setNotice("Luma needs clarification before changing this document. Answer the questions in the Document Workspace.");
+        return;
+      }
+      setGeneratedDocument(data.document);
+      setGeneratedDocumentDirty(false);
+      setDocumentQuestions([]);
+      setPendingDocumentInstruction("");
+      setNotice("Your instruction was applied. Review the updated document before exporting.");
+      await loadGeneratedDocuments();
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+    }
+  }
+
+  async function respondToDocumentClarification(answer) {
+    if (!pendingDocumentInstruction || !answer.trim()) return;
+    await applyGeneratedDocumentInstruction(
+      `${pendingDocumentInstruction}\n\nUSER CLARIFICATION:\n${answer.trim()}`,
+    );
+  }
+
+  async function deleteGeneratedDocument(id) {
+    if (!window.confirm("Delete this saved document and its history? This cannot be undone.")) return;
+    try {
+      const response = await apiFetch(`${API_URL}/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "This document could not be deleted.");
+      }
+      setGeneratedDocuments((items) => items.filter((item) => item.id !== id));
+      if (generatedDocumentId === id) {
+        setGeneratedDocument(null);
+        setGeneratedDocumentId(null);
+        setGeneratedDocumentDirty(false);
+      }
+    } catch (error) {
+      setNotice(error instanceof TypeError ? "Unable to reach the document service." : error.message);
+    }
+  }
+
+  function returnToDocumentLibrary() {
+    if (generatedDocumentDirty && !window.confirm("Discard your unsaved edits and return to the document generator?")) return;
+    setGeneratedDocument(null);
+    setGeneratedDocumentId(null);
+    setGeneratedDocumentDirty(false);
+    setDocumentQuestions([]);
+    setPendingDocumentInstruction("");
   }
 
   function startNewChat() {
@@ -699,6 +1202,51 @@ function Workspace({ user }) {
     if (!userText || requestInFlight.current) return;
     const editMessageId = options.editMessageId ?? editingMessageId;
     const createResume = Boolean(options.resumeCreate || RESUME_CREATE_INTENT.test(userText));
+    if (
+      generatedDocumentId
+      && !createResume
+      && !options.retry
+      && !options.regenerate
+      && editMessageId === null
+      && isDocumentConversionRequest(userText)
+    ) {
+      setMessage("");
+      setView("documents");
+      setSidebarOpen(false);
+      await exportGeneratedDocument(getRequestedDocumentFormat(userText));
+      return;
+    }
+    if (
+      generatedDocumentId
+      && !createResume
+      && !options.retry
+      && !options.regenerate
+      && editMessageId === null
+      && isDocumentModificationRequest(userText)
+    ) {
+      setMessage("");
+      setView("documents");
+      setSidebarOpen(false);
+      await applyGeneratedDocumentInstruction(userText);
+      return;
+    }
+    if (
+      !createResume
+      && !options.retry
+      && !options.regenerate
+      && editMessageId === null
+      && isDocumentGenerationRequest(userText)
+    ) {
+      setMessage("");
+      setDocumentQuery(userText);
+      setDocumentTemplate("auto");
+      setDocumentQuestions([]);
+      setDocument(null);
+      setView("documents");
+      setSidebarOpen(false);
+      await generateDocument(userText, "auto");
+      return;
+    }
     if (
       !createResume
       && !options.retry
@@ -960,6 +1508,9 @@ function Workspace({ user }) {
     setShowGettingStarted(false);
     localStorage.setItem("luma-resume-onboarding", "dismissed");
     setDocumentBusy(true);
+    setGeneratedDocument(null);
+    setGeneratedDocumentId(null);
+    setGeneratedDocumentDirty(false);
     setResumeCreationComplete(false);
     setResumeRecommendations({ suggested_skills: [], project_ideas: [], certification_ideas: [], certification_resources: [] });
     setResumeEditMode(false);
@@ -1073,23 +1624,6 @@ function Workspace({ user }) {
   function dismissGettingStarted() {
     setShowGettingStarted(false);
     localStorage.setItem("luma-resume-onboarding", "dismissed");
-  }
-
-  async function trySampleResume() {
-    const sample = new File(
-      [
-        "Avery Morgan\nSoftware Engineer\navery.morgan@example.test\n+1 555 010 2020\n\n" +
-          "SUMMARY\nSoftware engineer with experience building internal tools.\n\n" +
-          "EXPERIENCE\nSoftware Engineer, Sample Studio, 2022-2025\n" +
-          "Built Python and React tools used by operations staff.\n" +
-          "Worked with product and QA to deliver weekly releases.\n\n" +
-          "SKILLS\nPython, React, SQL\n\nEDUCATION\nBSc Computer Science, Example University",
-      ],
-      "sample-resume.txt",
-      { type: "text/plain" },
-    );
-    dismissGettingStarted();
-    await handleFile(sample);
   }
 
   async function analyzeResumeStructure(file, filename) {
@@ -1576,7 +2110,7 @@ function Workspace({ user }) {
           <div className="topbar-left">
             <button className="icon-button desktop-sidebar-toggle" aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}><Icon name="menu" /></button>
             <button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}><Icon name="menu" /></button>
-            <span className="topbar-title">{view === "resume" ? "Resume builder" : view === "documents" ? "Document workspace" : view === "projects" ? "Project studio" : conversations.find((item) => item.id === activeId)?.title || "New conversation"}</span>
+            <span className="topbar-title">{view === "resume" ? "Resume builder" : view === "documents" ? generatedDocument?.title || "Document workspace" : view === "projects" ? "Project studio" : conversations.find((item) => item.id === activeId)?.title || "New conversation"}</span>
             {view === "chat" && <span className="model-pill"><span /> Gemini AI</span>}
           </div>
           <div className="topbar-actions">
@@ -1584,9 +2118,9 @@ function Workspace({ user }) {
             <button className="topbar-upload" disabled={(view === "documents" && workspaceTaskBusy) || (view === "chat" && chatDocumentBusy)} onClick={() => (view === "chat" ? chatFileInput.current : fileInput.current)?.click()}><Icon name="attach" size={16} /> Upload a document</button>
           </div>
         </header>
-        <input ref={fileInput} className="visually-hidden" type="file" aria-label="Select a document to analyze" accept=".docx,.pdf,.txt,.csv,.xlsx,.xlsm" onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = ""; }} />
+        <input ref={fileInput} className="visually-hidden" type="file" aria-label="Select a document to analyze" accept=".docx,.pdf,.pptx,.txt,.csv,.xlsx,.xlsm" onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = ""; }} />
         <input ref={resumeFileInput} className="visually-hidden" type="file" aria-label="Select a resume for review" accept=".docx,.pdf,.txt" onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = ""; }} />
-        <input ref={chatFileInput} className="visually-hidden" type="file" aria-label="Attach a document to chat" accept=".docx,.pdf,.txt,.csv,.xlsx,.xlsm" onChange={(event) => { attachChatFile(event.target.files?.[0]); event.target.value = ""; }} />
+        <input ref={chatFileInput} className="visually-hidden" type="file" aria-label="Attach a document to chat" accept=".docx,.pdf,.pptx,.txt,.csv,.xlsx,.xlsm" onChange={(event) => { attachChatFile(event.target.files?.[0]); event.target.value = ""; }} />
 
         {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}><Icon name="close" size={15} /></button></div>}
 
@@ -1607,12 +2141,30 @@ function Workspace({ user }) {
             onRunTests={runProjectChecks}
             testing={projectTesting}
           />
+        ) : view === "documents" && generatedDocument ? (
+          <section className="document-workspace generated-workspace">
+            <GeneratedDocumentEditor
+              id={generatedDocumentId}
+              document={generatedDocument}
+              dirty={generatedDocumentDirty}
+              saving={documentSaving}
+              onChange={setGeneratedDocument}
+              onDirty={() => setGeneratedDocumentDirty(true)}
+              onSave={saveGeneratedDocument}
+              onExport={exportGeneratedDocument}
+              onRegenerate={regenerateDocumentSection}
+              onBack={returnToDocumentLibrary}
+              regeneratingIndex={regeneratingSectionIndex}
+              clarifyingQuestions={documentQuestions}
+              onClarificationResponse={respondToDocumentClarification}
+            />
+          </section>
         ) : view === "documents" || view === "resume" ? (
           <section className="document-workspace">
             <div className="document-heading">
               <span className="eyebrow">{view === "resume" ? "AI RESUME BUILDER" : "AI DOCUMENT WORKSPACE"}</span>
-              <h1>{view === "resume" ? "Build a resume that feels like you." : "Review and improve a document."}</h1>
-              <p>{view === "resume" ? "Describe your goals naturally or use the optional guided form. Review every detail before exporting." : "Upload a PDF, DOCX, TXT, CSV, or XLSX file to review, analyze, and ask questions about its contents."}</p>
+              <h1>{view === "resume" ? "Build a resume that feels like you." : "Create, edit, and export documents."}</h1>
+              <p>{view === "resume" ? "Describe your goals naturally or use the optional guided form. Review every detail before exporting." : "Generate a document from a natural-language brief, edit its structure and style, or upload an existing file to inspect it."}</p>
             </div>
             {view === "resume" ? (
               <ResumeBuilderContent
@@ -1638,17 +2190,29 @@ function Workspace({ user }) {
               />
             ) : !document && !documentBusy ? (
               <>
+                <DocumentGenerationPanel
+                  query={documentQuery}
+                  onQueryChange={(value) => { setDocumentQuery(value); setDocumentQuestions([]); }}
+                  template={documentTemplate}
+                  onTemplateChange={setDocumentTemplate}
+                  onGenerate={(event) => { event.preventDefault(); generateDocument(); }}
+                  busy={documentGenerationBusy}
+                  questions={documentQuestions}
+                  library={generatedDocuments}
+                  onOpen={openGeneratedDocument}
+                  onDelete={deleteGeneratedDocument}
+                  onUpload={() => fileInput.current?.click()}
+                />
                 {showGettingStarted && <div className="getting-started-card">
-                  <div><strong>New to Luma?</strong><span>Upload a document to review its contents or continue in chat with questions. Your original stays unchanged.</span></div>
+                  <div><strong>Have an existing document?</strong><span>Upload one to inspect its text and continue with Luma. Originals remain unchanged.</span></div>
                   <div className="getting-started-actions">
-                    <button className="secondary-button" onClick={trySampleResume}>Try a fictional example</button>
                     <button className="icon-button" aria-label="Dismiss getting started" title="Dismiss" onClick={dismissGettingStarted}><Icon name="close" size={16} /></button>
                   </div>
                 </div>}
                 <button className="upload-dropzone" onClick={() => fileInput.current?.click()}>
                   <span className="upload-symbol"><Icon name="file" size={24} /></span>
-                  <strong>Upload a document to explore with Luma</strong>
-                  <span>DOCX, PDF, TXT, CSV, XLSX, or XLSM · Up to 10 MB</span>
+                  <strong>Upload an existing document</strong>
+                  <span>DOCX, PDF, PPTX, TXT, CSV, XLSX, or XLSM · Up to 10 MB</span>
                   <span className="dropzone-action">Choose a file <Icon name="arrow" size={14} /></span>
                 </button>
                 <div className="resume-review-points">
@@ -1676,13 +2240,13 @@ function Workspace({ user }) {
                   {editedText && <p className="document-note ai-review-note">AI-generated edits can be inaccurate. Verify every factual claim before applying.</p>}
                 </section>
                 <section className="document-panel instruction-panel">
-                  {["csv", "xlsx", "xlsm"].includes(document.format) ? (
+                  {["csv", "xlsx", "xlsm", "pptx"].includes(document.format) ? (
                     <div className="data-document-assistant">
-                      <span className="eyebrow">DATA DOCUMENT</span>
-                      <h2>Explore this file with Luma.</h2>
-                      <p>Ask questions about its columns, totals, patterns, or important rows. Luma uses relevant excerpts and will say when the file does not contain enough evidence.</p>
+                      <span className="eyebrow">{document.format === "pptx" ? "POWERPOINT CONTENT" : "DATA DOCUMENT"}</span>
+                      <h2>{document.format === "pptx" ? "Explore the slide text with Luma." : "Explore this file with Luma."}</h2>
+                      <p>{document.format === "pptx" ? "Slide text and tables are available for questions. Uploads are not rewritten in place; the original presentation remains unchanged." : "Ask questions about its columns, totals, patterns, or important rows. Luma uses relevant excerpts and will say when the file does not contain enough evidence."}</p>
                       <button className="primary-button" type="button" onClick={() => askDocumentInChat(`Analyze the uploaded ${document.format.toUpperCase()} file. Explain its structure, summarize the most important information, and call out any trends or data-quality concerns supported by the file.`)}>
-                        <Icon name="sparkle" size={16} /> Analyze this data
+                        <Icon name="sparkle" size={16} /> Analyze this file
                       </button>
                       <button className="secondary-button" type="button" onClick={() => askDocumentInChat(`Summarize the uploaded ${document.format.toUpperCase()} file and explain what its columns and rows represent. Use only evidence in the uploaded data.`)}>
                         Explain the data

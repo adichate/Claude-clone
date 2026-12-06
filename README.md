@@ -80,6 +80,10 @@ These tests use a temporary SQLite database and mock Gemini generation. They cov
 
 ## Features
 
+- **AI document generation:** Describe a report, research paper, proposal, assignment, internship report, technical guide, meeting report, company profile, synopsis, or presentation in the Document Workspace or directly in chat. Luma selects a structure/template, asks for essential missing details, and avoids padding content to meet page counts.
+- **Editable document history and exports:** Generated documents are saved as user-owned records in SQLite. Edit titles, section order/content, paragraph emphasis, heading levels, font, sizing, colors, margins, spacing, page breaks, headers/footers, tables, chart data, lists, and table of contents; regenerate individual sections; preview and export the saved version as editable DOCX, styled PDF, editable PPTX with native charts, or clean TXT.
+- **Document templates:** Academic Report, Research Paper, Project Report, Business Proposal, Professional Resume, Internship Report, Technical Documentation, Meeting Report, Company Profile, and College Assignment; Auto-select is also available.
+- **Existing uploads:** DOCX, PDF, PPTX, TXT, CSV, XLSX, and XLSM text can be inspected and used as context. Uploaded originals are not overwritten. DOCX/PDF/TXT resume editing remains available; uploaded PowerPoint text can be analyzed, but formatting-preserving PPTX editing and faithful DOCX-to-PDF conversion are not currently provided.
 - Streaming Gemini chat with conversation context, persistent SQLite history, rename/delete, search, edit-turn branching, retry/regenerate, stop, copy, Markdown downloads, syntax-highlighted code blocks, session-only document Q&A, and TXT/PDF/DOCX exports.
 - Responsive light and dark themes.
 - A collapsible conversation sidebar with separate chat, resume-builder, and document-workspace navigation.
